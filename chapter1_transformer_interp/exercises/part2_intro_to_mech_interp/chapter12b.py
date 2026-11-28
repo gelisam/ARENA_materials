@@ -154,3 +154,14 @@ full_OV_circuit  = wE @ wOV @ wU  # d_vocab d_vocab
 tests.test_full_OV_circuit(full_OV_circuit, model, layer, head_index)
 
 # %%
+
+indices = t.randint(0, model.cfg.d_vocab, (200,))
+full_OV_circuit_sample = full_OV_circuit[indices, indices].AB
+
+imshow(
+    full_OV_circuit_sample,
+    labels={"x": "Logits on output token", "y": "Input token"},
+    title="Full OV circuit for copying head",
+    width=700,
+    height=600,
+)
