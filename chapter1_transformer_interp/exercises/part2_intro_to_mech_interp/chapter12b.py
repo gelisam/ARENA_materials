@@ -165,3 +165,24 @@ imshow(
     width=700,
     height=600,
 )
+
+# %%
+
+def top_1_acc(full_OV_circuit: FactoredMatrix, batch_size: int = 1000) -> float:
+    """
+    Return the fraction of the time that the maximum value is on the circuit diagonal.
+    """
+    d_vocab, _ = full_OV_circuit.shape
+    numer = 0.0
+    denom = 0.0
+    for i in range(0, d_vocab, batch_size):
+        next_i = min(i + batch_size, d_vocab)
+        ix = t.arange(i,next_i)
+        numer += (full_OV_circuit[i:next_i].AB.argmax(dim=1) == ix).sum().item()
+        denom += next_i - i
+    return (numer / denom)
+
+
+tests.test_top_1_acc(top_1_acc)
+
+print(f"Fraction of time that the best logit is on diagonal: {top_1_acc(full_OV_circuit):.4f}")
