@@ -1002,3 +1002,45 @@ imshow(
 #    In the layer 1 head, the "C" uses that Value "B" as the Key and "C" as the
 #    Value, and the last "B" uses "B" as the Query, thus receiving that "C",
 #    which is what we were trying to predict.
+
+# %%
+
+# Q: What is the interpretation of $W^h_{OV}$?
+# A: d_model -> d_model
+#    Assuming that position Q is 100% attending to position K, this matrix
+#    transforms K's input _residual stream_ into Q's output, which gets added to
+#    the residual stream. 
+#
+# Q: What is the interpretation of $W_{E}W^h_{OV}W_{U}$?
+# A: d_vocab -> d_vocab
+#    A more interpretable version of $W^h{OV}$ where the input and output are in
+#    d_vocab, and thus are easier to interpret as tokens.
+#
+# Q: What is the interpretation of $W^h_{QK}$?
+# A: d_model -> d_model
+#    Given the residual stream received by position Q, this computes the
+#    direction which position K would need to receive from the residual stream
+#    in order to maximally trigger Q's attention.
+#
+# Q: What is the interpretation of $W_{E}W^h_{QK}W^T_E$?
+# A: d_vocab -> d_vocab
+#    A more interpretable version of $W^h_{QK}$ which relates the 1-hot
+#    representations of tokens instead of their residual stream representations.
+#    Only useful when the QK circuit relates tokens.
+#
+# Q: What is the interpretation of $W_{pos}W^h_{QK}W^T_{pos}$?
+# A: seq -> seq
+#    A more interpretable version of $W^h_{QK}$ which relates the 1-hot
+#    representation of the positions, for the case in which the QK circuit
+#    relates positions.
+#
+# Q: What is the interpretation of $W_{E}W^{h1}_{OV}W^{h2}_{QK}W^T_{E}$?
+# A: d_vocab -> d_vocab
+#    This computes information about a 2-layer circuit. It's not an induction
+#    circuit, it doesn't have the right shape. Maybe B is looking at the token
+#    A from the previous position, and then looking for positions whose K is
+#    that same token.
+#    This matrix takes the 1-hot encoding of the token A from the previous
+#    position which was picked up by the first layer, and calculates the 1-hot
+#    encoding of the K which the second layer is looking for, which is also A in
+#    this case.
