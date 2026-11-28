@@ -982,3 +982,23 @@ imshow(
 
 # Looks like the solution didn't manage to go further than I did, at least about
 # 0.11? They are just better at interpreting the results!
+
+
+# Section 4
+
+# Q: Based on all these observations, try and summarise the induction circuit
+#    and how it works, in your own words. You should try and link your
+#    explanation to the QK and OV circuits for particular heads, and describe
+#    what type (or types) of attention head composition are taking place.
+#
+# A: Let's say the input is "ABCAB", and from the last "B", we need to predict
+#    "C".
+#
+#    The layer 0 head uses the position embedding to look at the previous
+#    position; in particular, the existing "C" looks at the "B" which precedes
+#    it, and outputs that "B" as the Value. We thus have a "C" which holds a
+#    "B".
+#
+#    In the layer 1 head, the "C" uses that Value "B" as the Key and "C" as the
+#    Value, and the last "B" uses "B" as the Query, thus receiving that "C",
+#    which is what we were trying to predict.
