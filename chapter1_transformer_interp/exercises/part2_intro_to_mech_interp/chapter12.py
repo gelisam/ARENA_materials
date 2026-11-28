@@ -1044,3 +1044,21 @@ imshow(
 #    position which was picked up by the first layer, and calculates the 1-hot
 #    encoding of the K which the second layer is looking for, which is also A in
 #    this case.
+
+# %%
+
+class MyFactoredMatrix:
+    def __init__(self, a, b):
+        self.a = a
+        self.b = b
+
+    def trace(self):
+        # (AB)[j][i] = sum_{k=0:n} A[j][k] * B[k][i]
+        #
+        # trace(AB)
+        # = sum_{i=0:m} (AB)[i][i]
+        # = sum_{i=0:m} sum_{k=0:n} A[i][k] * B[k][i]
+        # = sum_{k=0:n} sum_{i=0:m} B[k][i] * A[i][k]
+        # = sum_{k=0:n} (BA)[k][k]
+        # = trace(BA)
+        return (self.b @ self.a).trace()
