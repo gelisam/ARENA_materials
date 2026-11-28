@@ -186,3 +186,43 @@ def top_1_acc(full_OV_circuit: FactoredMatrix, batch_size: int = 1000) -> float:
 tests.test_top_1_acc(top_1_acc)
 
 print(f"Fraction of time that the best logit is on diagonal: {top_1_acc(full_OV_circuit):.4f}")
+
+# %%
+
+# Q: Question - why might the model want to split the circuit across two heads?
+# A: Because dropout will drop one of the two heads sometimes, so it's good to
+#    have a backup.
+
+# %%
+
+wE = model.embed.W_E  # d_vocab d_model
+wV4 = model.blocks[1].attn.W_V[4]  # d_model d_head
+wO4 = model.blocks[1].attn.W_O[4]  # d_head d_model
+wV10 = model.blocks[1].attn.W_V[10]  # d_model d_head
+wO10 = model.blocks[1].attn.W_O[10]  # d_head d_model
+wU = model.unembed.W_U  # d_model d_vocab
+
+wOV4 = FactoredMatrix(wV4, wO4)  # d_model d_model
+wOV10 = FactoredMatrix(wV10, wO10)  # d_model d_model
+#double_full_OV_circuit  = wE @ (wOV4 + wOV10) @ wU  # d_vocab d_vocab
+#double_full_OV_circuit  = wE @ wOV4 @ wU + wE @ wOV10 @ wU  # d_vocab d_vocab
+full_OV_circuit4 = wE @ wOV4 @ wU  # d_vocab d_vocab
+full_OV_circuit10 = wE @ wOV10 @ wU  # d_vocab d_vocab
+
+def double_top_1_acc(full_OV_circuit4: FactoredMatrix, full_OV_circuit10: FactoredMatrix, batch_size: int = 1000) -> float:
+    """
+    Return the fraction of the time that the maximum value is on the circuit diagonal.
+    """
+    d_vocab, _ = full_OV_circuit.shape
+    numer = 0.0
+    denom = 0.0
+    for i in range(0, d_vocab, batch_size):
+        next_i = min(i + batch_size, d_vocab)
+        ix = t.arange(i,next_i)
+        full_OV_circuit_slice = full_OV_circuit4[i:next_i].AB + full_OV_circuit10[i:next_i].AB
+        numer += (full_OV_circuit_slice.argmax(dim=1) == ix).sum().item()
+        denom += next_i - i
+    return (numer / denom)
+
+# YOUR CODE HERE - compute the effective OV circuit, and run `top_1_acc` on it
+print(f"Fraction of time that the best logit is on diagonal: {double_top_1_acc(full_OV_circuit4, full_OV_circuit10):.4f}")
