@@ -40,6 +40,40 @@ t.set_grad_enabled(False)
 
 MAIN = __name__ == "__main__"
 
+# %% Skipping everything which isn't needed for section 4
+
+cfg = HookedTransformerConfig(
+    d_model=768,
+    d_head=64,
+    n_heads=12,
+    n_layers=2,
+    n_ctx=2048,
+    d_vocab=50278,
+    attention_dir="causal",
+    attn_only=True,  # defaults to False
+    tokenizer_name="EleutherAI/gpt-neox-20b",
+    seed=398,
+    use_attn_result=True,
+    normalization_type=None,  # defaults to "LN", i.e. layernorm with weights & biases
+    positional_embedding_type="shortformer",
+    device=device,
+)
+
+# %%
+
+from huggingface_hub import hf_hub_download
+
+REPO_ID = "arena-education/attn_only_2L_half"
+FILENAME = "attn_only_2L_half.pth"
+
+weights_path = hf_hub_download(repo_id=REPO_ID, filename=FILENAME)
+
+# %%
+
+model = HookedTransformer(cfg)
+pretrained_weights = t.load(weights_path, map_location=device, weights_only=True)
+model.load_state_dict(pretrained_weights)
+
 # %%
 
 A = t.randn(5, 2)
@@ -95,3 +129,28 @@ print(f"\nRight dim: {ABC_factor.rdim}, Left dim: {ABC_factor.ldim}, Hidden dim:
 AB_unfactored = AB_factor.AB
 t.testing.assert_close(AB_unfactored, AB)
 print("passed")
+
+# %%
+
+# Q: Why do we expect $W_{E}W^{1.4}_{OV}W_U$ to have high values in the diagonal
+#    and low values everywhere else?
+# A: Because the head is looking at the V from the attended position and
+#    returning it as-is, so we expect an identity transformation.
+
+# %%
+
+head_index = 4
+layer = 1
+
+# YOUR CODE HERE - complete the `full_OV_circuit` object
+wE = model.embed.W_E  # d_vocab d_model
+wV = model.blocks[1].attn.W_V[4]  # d_model d_head
+wO = model.blocks[1].attn.W_O[4]  # d_head d_model
+wU = model.unembed.W_U  # d_model d_vocab
+
+wOV = FactoredMatrix(wV, wO)  # d_model d_model
+full_OV_circuit  = wE @ wOV @ wU  # d_vocab d_vocab
+
+tests.test_full_OV_circuit(full_OV_circuit, model, layer, head_index)
+
+# %%
