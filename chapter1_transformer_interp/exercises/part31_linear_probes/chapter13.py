@@ -89,3 +89,12 @@ print(f"Layers: {NUM_LAYERS}, Hidden dim: {D_MODEL}")
 print(f"Probe layer: {PROBE_LAYER}, Intervene layer: {INTERVENE_LAYER}")
 
 # %%
+
+DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
+
+datasets = {}
+for name in DATASET_NAMES:
+    df = pd.read_csv(GOT_DATASETS / f"{name}.csv")
+    datasets[name] = df
+    print(f"\n{name}: {len(df)} statements ({df['label'].sum()} true, {(1 - df['label']).sum():.0f} false)")
+    display(df.head(4))
