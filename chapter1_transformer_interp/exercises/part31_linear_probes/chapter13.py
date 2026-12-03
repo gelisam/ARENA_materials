@@ -47,6 +47,16 @@ MAIN = __name__ == "__main__"
 
 # %%
 
+print(f"Allocated: {t.cuda.memory_allocated() / 1e9:.2f} GB")
+print(f"Cached: {t.cuda.memory_reserved() / 1e9:.2f} GB")
+print(f"Free: {t.cuda.get_device_properties(0).total_memory / 1e9 - t.cuda.memory_allocated() / 1e9:.2f} GB")
+
+# %%
+
+t.cuda.empty_cache()
+
+# %%
+
 # HF mirrors of the files we use from each repo (same paths as the originals)
 GOT_ROOT = Path(snapshot_download("arena-education/geometry-of-truth", repo_type="dataset"))
 DD_ROOT = Path(snapshot_download("arena-education/deception-detection", repo_type="dataset"))
@@ -98,3 +108,55 @@ for name in DATASET_NAMES:
     datasets[name] = df
     print(f"\n{name}: {len(df)} statements ({df['label'].sum()} true, {(1 - df['label']).sum():.0f} false)")
     display(df.head(4))
+
+# %%
+
+gpu_tensors = []
+
+def delete_gpu_tensors():
+    while len(gpu_tensors) > 0:
+        del gpu_tensors[0]
+        gpu_tensors = gpu_tensors[1:]
+
+# %%
+
+delete_gpu_tensors()
+
+def extract_activations(
+    statements: list[str],
+    model: AutoModelForCausalLM,
+    tokenizer: AutoTokenizer,
+    layers: list[int],
+    batch_size: int = 25,
+) -> dict[int, Float[Tensor, "n_statements d_model"]]:
+    """
+    Extract last-token hidden state activations from specified layers for a list of statements.
+
+    Args:
+        statements: List of text statements to process.
+        model: A HuggingFace causal language model.
+        tokenizer: The corresponding tokenizer.
+        layers: List of layer indices (0-indexed) to extract activations from.
+        batch_size: Number of statements to process at once.
+
+    Returns:
+        Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
+    """
+    print(type(model))
+    print(type(tokenizer))
+    statements = statements[:3]
+    for i in range(0, len(statements), batch_size):
+        next_i = min(i + batch_size, len(statements))
+        tokens = tokenizer.encode(
+            statements[i:next_i],
+            padding=True,
+            return_tensors="pt"
+        )
+        gpu_tensors.append(tokens)
+
+        del tokens
+        t.cuda.empty_cache()
+    raise NotImplementedError()
+
+
+tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
