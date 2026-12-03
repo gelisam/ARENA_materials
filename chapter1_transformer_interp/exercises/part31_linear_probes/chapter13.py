@@ -47,12 +47,6 @@ MAIN = __name__ == "__main__"
 
 # %%
 
-print(f"Allocated: {t.cuda.memory_allocated() / 1e9:.2f} GB")
-print(f"Cached: {t.cuda.memory_reserved() / 1e9:.2f} GB")
-print(f"Free: {t.cuda.get_device_properties(0).total_memory / 1e9 - t.cuda.memory_allocated() / 1e9:.2f} GB")
-
-# %%
-
 t.cuda.empty_cache()
 
 # %%
@@ -100,6 +94,13 @@ print(f"Probe layer: {PROBE_LAYER}, Intervene layer: {INTERVENE_LAYER}")
 
 # %%
 
+t.cuda.empty_cache()
+print(f"Allocated: {t.cuda.memory_allocated() / 1e9:.2f} GB")
+print(f"Cached: {t.cuda.memory_reserved() / 1e9:.2f} GB")
+print(f"Free: {t.cuda.get_device_properties(0).total_memory / 1e9 - t.cuda.memory_allocated() / 1e9:.2f} GB")
+
+# %%
+
 DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
 
 datasets = {}
@@ -118,6 +119,7 @@ def delete_gpu_tensors():
     while len(gpu_tensors) > 0:
         del gpu_tensors[0]
         gpu_tensors = gpu_tensors[1:]
+    t.cuda.empty_cache()
 
 # %%
 
@@ -159,7 +161,25 @@ def extract_activations(
             output = model(**tokens, output_hidden_states=True)
             gpu_tensors.append(output)
 
-            print(type(output))
+
+            # [n_layers+1] [batch seq d_model]
+            # (tuple of tensors)
+            hidden_states = output.hidden_states
+
+            n_layers = len(hidden_states) - 1
+            output_ix = n_layers
+            batch, seq, d_model = hidden_states[0].shape
+
+            # batch seq
+            # [[1,1,1,0,0,0]
+            # ,[1,1,1,1,0,0]
+            # ]
+            attention_mask = tokens.attention_mask
+
+            # batch
+            # [3,4]
+            last_token_ix = attention_mask.sum(dim=1)
+            print(last_token_ix)
 
 
             del tokens
@@ -169,3 +189,5 @@ def extract_activations(
 
 
 tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
+
+# %%
