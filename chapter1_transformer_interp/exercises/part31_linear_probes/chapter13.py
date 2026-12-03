@@ -31,7 +31,7 @@ from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.preprocessing import StandardScaler
 from torch import Tensor
 from tqdm.auto import tqdm
-from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, LlamaForCausalLM, LlamaTokenizer
 
 # Grow GPU memory blocks instead of caching many fixed-size ones: less fragmentation, so the day fits a 16GB GPU
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -114,6 +114,7 @@ for name in DATASET_NAMES:
 gpu_tensors = []
 
 def delete_gpu_tensors():
+    global gpu_tensors
     while len(gpu_tensors) > 0:
         del gpu_tensors[0]
         gpu_tensors = gpu_tensors[1:]
@@ -122,10 +123,12 @@ def delete_gpu_tensors():
 
 delete_gpu_tensors()
 
+model.eval()
+
 def extract_activations(
     statements: list[str],
-    model: AutoModelForCausalLM,
-    tokenizer: AutoTokenizer,
+    model: LlamaForCausalLM,
+    tokenizer: LlamaTokenizer,
     layers: list[int],
     batch_size: int = 25,
 ) -> dict[int, Float[Tensor, "n_statements d_model"]]:
@@ -142,20 +145,26 @@ def extract_activations(
     Returns:
         Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
     """
-    print(type(model))
-    print(type(tokenizer))
     statements = statements[:3]
-    for i in range(0, len(statements), batch_size):
-        next_i = min(i + batch_size, len(statements))
-        tokens = tokenizer.encode(
-            statements[i:next_i],
-            padding=True,
-            return_tensors="pt"
-        )
-        gpu_tensors.append(tokens)
+    with t.inference_mode():
+        for i in range(0, len(statements), batch_size):
+            next_i = min(i + batch_size, len(statements))
+            tokens = tokenizer(
+                statements[i:next_i],
+                padding=True,
+                return_tensors="pt"
+            ).to(device)
+            gpu_tensors.append(tokens)
 
-        del tokens
-        t.cuda.empty_cache()
+            output = model(**tokens, output_hidden_states=True)
+            gpu_tensors.append(output)
+
+            print(type(output))
+
+
+            del tokens
+            del output
+            t.cuda.empty_cache()
     raise NotImplementedError()
 
 
