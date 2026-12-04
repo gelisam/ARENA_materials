@@ -150,7 +150,8 @@ def extract_activations(
     Returns:
         Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
     """
-    statements = statements[:3]
+    if DEBUG:
+        statements = statements[:3]
 
     # {layer_number: list([batch d_model])}
     r = {}
