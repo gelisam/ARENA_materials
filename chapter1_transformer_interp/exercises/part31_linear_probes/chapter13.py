@@ -1,5 +1,5 @@
 # %%
-
+DEBUG=False
 import arena_lib
 
 exercises_dir, section_dir = arena_lib.setup("1.3.1")
@@ -66,8 +66,10 @@ assert HF_TOKEN, "Please set HF_TOKEN in your chapter1_transformer_interp/exerci
 
 # %%
 
-#MODEL_NAME = "meta-llama/Llama-2-7b-hf"
 MODEL_NAME = "meta-llama/Llama-2-13b-hf"
+
+if DEBUG:
+    MODEL_NAME = "meta-llama/Llama-2-7b-hf"
 
 print(f"{LOW_GPU_MEM=}")
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
@@ -205,6 +207,7 @@ def extract_activations(
     return r
 
 
-tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
+if not DEBUG:
+    tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
 
 # %%
