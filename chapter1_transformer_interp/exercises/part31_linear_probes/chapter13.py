@@ -66,6 +66,7 @@ assert HF_TOKEN, "Please set HF_TOKEN in your chapter1_transformer_interp/exerci
 
 # %%
 
+#MODEL_NAME = "meta-llama/Llama-2-7b-hf"
 MODEL_NAME = "meta-llama/Llama-2-13b-hf"
 
 print(f"{LOW_GPU_MEM=}")
@@ -148,6 +149,12 @@ def extract_activations(
         Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
     """
     statements = statements[:3]
+
+    # {layer_number: list([batch d_model])}
+    r = {}
+    for i in layers:
+        r[i] = []
+
     with t.inference_mode():
         for i in range(0, len(statements), batch_size):
             next_i = min(i + batch_size, len(statements))
@@ -162,7 +169,7 @@ def extract_activations(
             gpu_tensors.append(output)
 
 
-            # [n_layers+1] [batch seq d_model]
+            # [1+n_layers] [batch seq d_model]
             # (tuple of tensors)
             hidden_states = output.hidden_states
 
@@ -179,13 +186,23 @@ def extract_activations(
             # batch
             # [3,4]
             last_token_ix = attention_mask.sum(dim=1)
-            print(last_token_ix)
+            gpu_tensors.append(last_token_ix)
 
+            for i in layers:
+                # batch d_model
+                activations = hidden_states[i+1][range(batch), last_token_ix-1].cpu().float()
+
+                r[i].append(activations)
 
             del tokens
             del output
+            del last_token_ix
             t.cuda.empty_cache()
-    raise NotImplementedError()
+
+    # {layer_number: [batch d_model]}
+    for i in layers:
+        r[i] = t.cat(r[i], dim=0)
+    return r
 
 
 tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
