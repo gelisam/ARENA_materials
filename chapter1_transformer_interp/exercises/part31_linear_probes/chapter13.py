@@ -47,7 +47,23 @@ MAIN = __name__ == "__main__"
 
 # %%
 
-t.cuda.empty_cache()
+gpu_tensors = []
+
+def delete_gpu_tensors(silently = True):
+    global gpu_tensors
+    while len(gpu_tensors) > 0:
+        del gpu_tensors[0]
+        gpu_tensors = gpu_tensors[1:]
+    t.cuda.empty_cache()
+
+    if not silently:
+        print(f"Allocated: {t.cuda.memory_allocated() / 1e9:.2f} GB")
+        print(f"Cached: {t.cuda.memory_reserved() / 1e9:.2f} GB")
+        print(f"Free: {t.cuda.get_device_properties(0).total_memory / 1e9 - t.cuda.memory_allocated() / 1e9:.2f} GB")
+
+# %%
+
+delete_gpu_tensors()
 
 # %%
 
@@ -97,10 +113,7 @@ print(f"Probe layer: {PROBE_LAYER}, Intervene layer: {INTERVENE_LAYER}")
 
 # %%
 
-t.cuda.empty_cache()
-print(f"Allocated: {t.cuda.memory_allocated() / 1e9:.2f} GB")
-print(f"Cached: {t.cuda.memory_reserved() / 1e9:.2f} GB")
-print(f"Free: {t.cuda.get_device_properties(0).total_memory / 1e9 - t.cuda.memory_allocated() / 1e9:.2f} GB")
+delete_gpu_tensors()
 
 # %%
 
@@ -112,17 +125,6 @@ for name in DATASET_NAMES:
     datasets[name] = df
     print(f"\n{name}: {len(df)} statements ({df['label'].sum()} true, {(1 - df['label']).sum():.0f} false)")
     display(df.head(4))
-
-# %%
-
-gpu_tensors = []
-
-def delete_gpu_tensors():
-    global gpu_tensors
-    while len(gpu_tensors) > 0:
-        del gpu_tensors[0]
-        gpu_tensors = gpu_tensors[1:]
-    t.cuda.empty_cache()
 
 # %%
 
@@ -200,15 +202,46 @@ def extract_activations(
             del tokens
             del output
             del last_token_ix
-            t.cuda.empty_cache()
+            delete_gpu_tensors(silently=True)
 
     # {layer_number: [batch d_model]}
     for i in layers:
         r[i] = t.cat(r[i], dim=0)
+    delete_gpu_tensors()
     return r
 
 
 if not DEBUG:
     tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
+
+# %%
+
+# Extract activations at the probe layer for all datasets
+activations = {}
+labels_dict = {}
+statements_dict = {}
+
+for name in DATASET_NAMES:
+    df = datasets[name]
+    statements = df["statement"].tolist()
+    labs = t.tensor(df["label"].values, dtype=t.float32)
+    statements_dict[name] = statements
+
+    acts = extract_activations(statements, model, tokenizer, [PROBE_LAYER])
+    activations[name] = acts[PROBE_LAYER]
+    labels_dict[name] = labs
+
+# Show summary table
+summary = pd.DataFrame(
+    {
+        "Dataset": DATASET_NAMES,
+        "N statements": [len(datasets[n]) for n in DATASET_NAMES],
+        "N true": [int(datasets[n]["label"].sum()) for n in DATASET_NAMES],
+        "N false": [int((1 - datasets[n]["label"]).sum()) for n in DATASET_NAMES],
+        "Act shape": [str(tuple(activations[n].shape)) for n in DATASET_NAMES],
+        "Mean norm": [f"{activations[n].norm(dim=-1).mean():.1f}" for n in DATASET_NAMES],
+    }
+)
+display(summary)
 
 # %%
