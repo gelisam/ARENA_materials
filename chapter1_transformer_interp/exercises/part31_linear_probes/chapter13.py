@@ -67,181 +67,229 @@ delete_gpu_tensors()
 
 # %%
 
-# HF mirrors of the files we use from each repo (same paths as the originals)
-GOT_ROOT = Path(snapshot_download("arena-education/geometry-of-truth", repo_type="dataset"))
-DD_ROOT = Path(snapshot_download("arena-education/deception-detection", repo_type="dataset"))
+import pickle
 
-GOT_DATASETS = GOT_ROOT / "datasets"
-DD_DATA = DD_ROOT / "data"
+# load activations, labels_dict, and statements_dict from files,
+# or None if the files are not there
 
-# %%
+try:
+    with open("activations.pkl", "rb") as f:
+        activations = pickle.load(f)
+except FileNotFoundError:
+    activations = None
 
-load_dotenv(dotenv_path=str(exercises_dir / ".env"))
-HF_TOKEN = os.getenv("HF_TOKEN")
-assert HF_TOKEN, "Please set HF_TOKEN in your chapter1_transformer_interp/exercises/.env file"
+try:
+    with open("labels_dict.pkl", "rb") as f:
+        labels_dict = pickle.load(f)
+except FileNotFoundError:
+    labels_dict = None
 
-# %%
-
-MODEL_NAME = "meta-llama/Llama-2-13b-hf"
-
-if DEBUG:
-    MODEL_NAME = "meta-llama/Llama-2-7b-hf"
-
-print(f"{LOW_GPU_MEM=}")
-tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-model = AutoModelForCausalLM.from_pretrained(
-    MODEL_NAME,
-    dtype=dtype,
-    device_map="cuda" if LOW_GPU_MEM else "auto",  # on 16GB, "auto" would offload some of the 8-bit model to the CPU
-    # 26GB in bf16; threshold 2 (default 6) keeps more outliers in 16-bit, so results stay closer to bf16
-    quantization_config=BitsAndBytesConfig(load_in_8bit=True, llm_int8_threshold=2.0) if LOW_GPU_MEM else None,
-)
-tokenizer.pad_token = tokenizer.eos_token
-tokenizer.padding_side = "right"
-
-NUM_LAYERS = len(model.model.layers)
-D_MODEL = model.config.hidden_size
-# Layer choices from the geometry-of-truth repo config for llama-2-13b. The paper
-# found truth representations are concentrated in early-to-mid layers, and identified
-# these specific layers via patching experiments (Section 3, "group (b)").
-PROBE_LAYER = 14
-INTERVENE_LAYER = 8
-
-print(f"Model: {MODEL_NAME}")
-print(f"Layers: {NUM_LAYERS}, Hidden dim: {D_MODEL}")
-print(f"Probe layer: {PROBE_LAYER}, Intervene layer: {INTERVENE_LAYER}")
+try:
+    with open("statements_dict.pkl", "rb") as f:
+        statements_dict = pickle.load(f)
+except FileNotFoundError:
+    statements_dict = None
 
 # %%
 
-delete_gpu_tensors()
+if not activations:
+    # HF mirrors of the files we use from each repo (same paths as the originals)
+    GOT_ROOT = Path(snapshot_download("arena-education/geometry-of-truth", repo_type="dataset"))
+    DD_ROOT = Path(snapshot_download("arena-education/deception-detection", repo_type="dataset"))
+
+    GOT_DATASETS = GOT_ROOT / "datasets"
+    DD_DATA = DD_ROOT / "data"
 
 # %%
 
-DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
-
-datasets = {}
-for name in DATASET_NAMES:
-    df = pd.read_csv(GOT_DATASETS / f"{name}.csv")
-    datasets[name] = df
-    print(f"\n{name}: {len(df)} statements ({df['label'].sum()} true, {(1 - df['label']).sum():.0f} false)")
-    display(df.head(4))
+if not activations:
+    load_dotenv(dotenv_path=str(exercises_dir / ".env"))
+    HF_TOKEN = os.getenv("HF_TOKEN")
+    assert HF_TOKEN, "Please set HF_TOKEN in your chapter1_transformer_interp/exercises/.env file"
 
 # %%
 
-delete_gpu_tensors()
+if not activations:
+    MODEL_NAME = "meta-llama/Llama-2-13b-hf"
 
-model.eval()
-
-def extract_activations(
-    statements: list[str],
-    model: LlamaForCausalLM,
-    tokenizer: LlamaTokenizer,
-    layers: list[int],
-    batch_size: int = 25,
-) -> dict[int, Float[Tensor, "n_statements d_model"]]:
-    """
-    Extract last-token hidden state activations from specified layers for a list of statements.
-
-    Args:
-        statements: List of text statements to process.
-        model: A HuggingFace causal language model.
-        tokenizer: The corresponding tokenizer.
-        layers: List of layer indices (0-indexed) to extract activations from.
-        batch_size: Number of statements to process at once.
-
-    Returns:
-        Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
-    """
     if DEBUG:
-        statements = statements[:3]
+        MODEL_NAME = "meta-llama/Llama-2-7b-hf"
 
-    # {layer_number: list([batch d_model])}
-    r = {}
-    for i in layers:
-        r[i] = []
+    print(f"{LOW_GPU_MEM=}")
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+    model = AutoModelForCausalLM.from_pretrained(
+        MODEL_NAME,
+        dtype=dtype,
+        device_map="cuda" if LOW_GPU_MEM else "auto",  # on 16GB, "auto" would offload some of the 8-bit model to the CPU
+        # 26GB in bf16; threshold 2 (default 6) keeps more outliers in 16-bit, so results stay closer to bf16
+        quantization_config=BitsAndBytesConfig(load_in_8bit=True, llm_int8_threshold=2.0) if LOW_GPU_MEM else None,
+    )
+    tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "right"
 
-    with t.inference_mode():
-        for i in range(0, len(statements), batch_size):
-            next_i = min(i + batch_size, len(statements))
-            tokens = tokenizer(
-                statements[i:next_i],
-                padding=True,
-                return_tensors="pt"
-            ).to(device)
-            gpu_tensors.append(tokens)
+    NUM_LAYERS = len(model.model.layers)
+    D_MODEL = model.config.hidden_size
+    # Layer choices from the geometry-of-truth repo config for llama-2-13b. The paper
+    # found truth representations are concentrated in early-to-mid layers, and identified
+    # these specific layers via patching experiments (Section 3, "group (b)").
+    PROBE_LAYER = 14
+    INTERVENE_LAYER = 8
 
-            output = model(**tokens, output_hidden_states=True)
-            gpu_tensors.append(output)
-
-
-            # [1+n_layers] [batch seq d_model]
-            # (tuple of tensors)
-            hidden_states = output.hidden_states
-
-            n_layers = len(hidden_states) - 1
-            output_ix = n_layers
-            batch, seq, d_model = hidden_states[0].shape
-
-            # batch seq
-            # [[1,1,1,0,0,0]
-            # ,[1,1,1,1,0,0]
-            # ]
-            attention_mask = tokens.attention_mask
-
-            # batch
-            # [3,4]
-            last_token_ix = attention_mask.sum(dim=1)
-            gpu_tensors.append(last_token_ix)
-
-            for i in layers:
-                # batch d_model
-                activations = hidden_states[i+1][range(batch), last_token_ix-1].cpu().float()
-
-                r[i].append(activations)
-
-            del tokens
-            del output
-            del last_token_ix
-            delete_gpu_tensors(silently=True)
-
-    # {layer_number: [batch d_model]}
-    for i in layers:
-        r[i] = t.cat(r[i], dim=0)
-    delete_gpu_tensors()
-    return r
-
-
-if not DEBUG:
-    tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
+    print(f"Model: {MODEL_NAME}")
+    print(f"Layers: {NUM_LAYERS}, Hidden dim: {D_MODEL}")
+    print(f"Probe layer: {PROBE_LAYER}, Intervene layer: {INTERVENE_LAYER}")
 
 # %%
 
-# Extract activations at the probe layer for all datasets
-activations = {}
-labels_dict = {}
-statements_dict = {}
+delete_gpu_tensors()
 
-for name in DATASET_NAMES:
-    df = datasets[name]
-    statements = df["statement"].tolist()
-    labs = t.tensor(df["label"].values, dtype=t.float32)
-    statements_dict[name] = statements
+# %%
 
-    acts = extract_activations(statements, model, tokenizer, [PROBE_LAYER])
-    activations[name] = acts[PROBE_LAYER]
-    labels_dict[name] = labs
+if not activations:
+    DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
 
-# Show summary table
-summary = pd.DataFrame(
-    {
-        "Dataset": DATASET_NAMES,
-        "N statements": [len(datasets[n]) for n in DATASET_NAMES],
-        "N true": [int(datasets[n]["label"].sum()) for n in DATASET_NAMES],
-        "N false": [int((1 - datasets[n]["label"]).sum()) for n in DATASET_NAMES],
-        "Act shape": [str(tuple(activations[n].shape)) for n in DATASET_NAMES],
-        "Mean norm": [f"{activations[n].norm(dim=-1).mean():.1f}" for n in DATASET_NAMES],
-    }
-)
-display(summary)
+    datasets = {}
+    for name in DATASET_NAMES:
+        df = pd.read_csv(GOT_DATASETS / f"{name}.csv")
+        datasets[name] = df
+        print(f"\n{name}: {len(df)} statements ({df['label'].sum()} true, {(1 - df['label']).sum():.0f} false)")
+        display(df.head(4))
+
+# %%
+
+if not activations:
+    delete_gpu_tensors()
+
+    model.eval()
+
+    def extract_activations(
+        statements: list[str],
+        model: LlamaForCausalLM,
+        tokenizer: LlamaTokenizer,
+        layers: list[int],
+        batch_size: int = 25,
+    ) -> dict[int, Float[Tensor, "n_statements d_model"]]:
+        """
+        Extract last-token hidden state activations from specified layers for a list of statements.
+
+        Args:
+            statements: List of text statements to process.
+            model: A HuggingFace causal language model.
+            tokenizer: The corresponding tokenizer.
+            layers: List of layer indices (0-indexed) to extract activations from.
+            batch_size: Number of statements to process at once.
+
+        Returns:
+            Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
+        """
+        if DEBUG:
+            statements = statements[:3]
+
+        # {layer_number: list([batch d_model])}
+        r = {}
+        for i in layers:
+            r[i] = []
+
+        with t.inference_mode():
+            for i in tqdm(range(0, len(statements), batch_size), desc="Extracting activations"):
+                next_i = min(i + batch_size, len(statements))
+                tokens = tokenizer(
+                    statements[i:next_i],
+                    padding=True,
+                    return_tensors="pt"
+                ).to(device)
+                gpu_tensors.append(tokens)
+
+                output = model(**tokens, output_hidden_states=True)
+                gpu_tensors.append(output)
+
+
+                # [1+n_layers] [batch seq d_model]
+                # (tuple of tensors)
+                hidden_states = output.hidden_states
+
+                n_layers = len(hidden_states) - 1
+                output_ix = n_layers
+                batch, seq, d_model = hidden_states[0].shape
+
+                # batch seq
+                # [[1,1,1,0,0,0]
+                # ,[1,1,1,1,0,0]
+                # ]
+                attention_mask = tokens.attention_mask
+
+                # batch
+                # [3,4]
+                last_token_ix = attention_mask.sum(dim=1)
+                gpu_tensors.append(last_token_ix)
+
+                for i in layers:
+                    # batch d_model
+                    activations = hidden_states[i+1][range(batch), last_token_ix-1].cpu().float()
+
+                    r[i].append(activations)
+
+                del tokens
+                del output
+                del last_token_ix
+                delete_gpu_tensors(silently=True)
+
+        # {layer_number: [batch d_model]}
+        for i in layers:
+            r[i] = t.cat(r[i], dim=0)
+        delete_gpu_tensors()
+        return r
+
+
+    if not DEBUG:
+        tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
+
+# %%
+
+if not activations:
+    # Extract activations at the probe layer for all datasets
+    activations = {}
+    labels_dict = {}
+    statements_dict = {}
+
+    for name in DATASET_NAMES:
+        df = datasets[name]
+        statements = df["statement"].tolist()
+        labs = t.tensor(df["label"].values, dtype=t.float32)
+        statements_dict[name] = statements
+
+        acts = extract_activations(statements, model, tokenizer, [PROBE_LAYER])
+        activations[name] = acts[PROBE_LAYER]
+        labels_dict[name] = labs
+
+    # Show summary table
+    summary = pd.DataFrame(
+        {
+            "Dataset": DATASET_NAMES,
+            "N statements": [len(datasets[n]) for n in DATASET_NAMES],
+            "N true": [int(datasets[n]["label"].sum()) for n in DATASET_NAMES],
+            "N false": [int((1 - datasets[n]["label"]).sum()) for n in DATASET_NAMES],
+            "Act shape": [str(tuple(activations[n].shape)) for n in DATASET_NAMES],
+            "Mean norm": [f"{activations[n].norm(dim=-1).mean():.1f}" for n in DATASET_NAMES],
+        }
+    )
+    display(summary)
+
+    # save activations, labels_dict, and statements_dict
+
+    with open("activations.pkl", "wb") as f:
+        pickle.dump(activations, f)
+
+    with open("labels_dict.pkl", "wb") as f:
+        pickle.dump(labels_dict, f)
+
+    with open("statements_dict.pkl", "wb") as f:
+        pickle.dump(statements_dict, f)
+
+# %%
+
+print(activations)
+print(labels_dict)
+print(statements_dict)
 
 # %%
