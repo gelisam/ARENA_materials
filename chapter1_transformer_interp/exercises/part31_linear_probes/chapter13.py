@@ -1,9 +1,9 @@
 # %%
-LOAD_MODEL=False
+LOAD_MODEL=True
 LOAD_DATASETS=True
 USE_SMALL_MODEL=False
 RECOMPUTE_ACTIVATIONS=False
-RECOMPUTE_PCA=True
+RECOMPUTE_PCA=False
 import arena_lib
 
 exercises_dir, section_dir = arena_lib.setup("1.3.1")
@@ -128,6 +128,7 @@ if LOAD_MODEL:
         # 26GB in bf16; threshold 2 (default 6) keeps more outliers in 16-bit, so results stay closer to bf16
         quantization_config=BitsAndBytesConfig(load_in_8bit=True, llm_int8_threshold=2.0) if LOW_GPU_MEM else None,
     )
+    model.eval()
     tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "right"
 
@@ -144,6 +145,7 @@ if LOAD_MODEL:
     print(f"Probe layer: {PROBE_LAYER}, Intervene layer: {INTERVENE_LAYER}")
 else:
     D_MODEL = 5120
+    NUM_LAYERS = 32
 
 
 # %%
@@ -380,4 +382,128 @@ if RECOMPUTE_PCA:
 # Q: What do you observe about the separation between true and false statements?
 # A: They are cleanly separated, which means that, surprisingly, truth is the
 #    most important direction in d_model!
+# %%
+
+args = {}
+
+def layer_sweep_accuracy(
+    statements: list[str],
+    labels: Float[Tensor, " n"],
+    model: AutoModelForCausalLM,
+    tokenizer: AutoTokenizer,
+    layers: list[int],
+    train_frac: float = 0.8,
+    batch_size: int = 25,
+) -> dict[str, list[float]]:
+    """
+    For each layer, train a difference-of-means classifier and compute train/test accuracy.
+
+    Args:
+        statements: List of statements.
+        labels: Binary labels (1=true, 0=false).
+        model: The language model.
+        tokenizer: The tokenizer.
+        layers: List of layer indices to sweep over.
+        train_frac: Fraction of data for training.
+        batch_size: Batch size for activation extraction.
+
+    Returns:
+        Dict with keys "train_acc" and "test_acc", each a list of accuracies per layer.
+    """
+    args['statements'] = statements
+    args['labels'] = labels
+    args['model'] = model
+    args['tokenizer'] = tokenizer
+    args['layers'] = layers
+    args['train_frac'] = train_frac
+    args['batch_size'] = batch_size
+
+    # # reduced sizes for testing
+    # statements = statements[:10]
+    # labels = labels[:10]
+    # layers = [0,3]
+
+    acts = extract_activations(
+        statements,
+        model,
+        tokenizer,
+        layers,
+        batch_size
+    )  # n_train d_model
+
+    batch = len(statements)
+    n_train = int(train_frac * batch)
+    training_statements = statements[:n_train]
+    training_labels = labels[:n_train]
+
+    n_test = batch - n_train
+    test_statements = statements[n_train:]
+    test_labels = labels[n_train:]
+
+    train_acc = []
+    test_acc = []
+    for layer in layers:
+        training_acts = acts[layer][:n_train]  # n_train d_vocab
+        test_acts = acts[layer][n_train:]  # n_test d_vocab
+
+        positive_acts = training_acts[training_labels == 1]  # n_pos d_model
+        negative_acts = training_acts[training_labels == 0]  # n_neg d_model
+
+        overall_mean = training_acts.mean(dim=0)  # d_model
+        positive_mean = positive_acts.mean(dim=0)  # d_model
+        negative_mean = negative_acts.mean(dim=0)  # d_model
+        positive_direction = positive_mean - negative_mean
+
+        def measure_accuracy(labels, acts):
+            dot_products = einops.einsum(
+                acts - overall_mean,
+                positive_direction,
+                'batch d_model, d_model -> batch'
+            )
+            classifications = (dot_products >= 0.0) * 1.0  # batch
+            correct = t.sum((classifications == labels) * 1.0)
+            return correct / len(labels)
+
+        train_acc.append(measure_accuracy(training_labels, training_acts))
+        test_acc.append(measure_accuracy(test_labels, test_acts))
+    return {'train_acc': train_acc, 'test_acc': test_acc}
+
+
+
+t.manual_seed(42)
+all_layers = list(range(NUM_LAYERS))
+cities_statements = datasets["cities"]["statement"].tolist()
+cities_labels = t.tensor(datasets["cities"]["label"].values, dtype=t.float32)
+
+sweep_results = layer_sweep_accuracy(cities_statements, cities_labels, model, tokenizer, all_layers)
+
+# Print results as a table
+sweep_df = pd.DataFrame(
+    {
+        "Layer": all_layers,
+        "Train Acc": [f"{a:.3f}" for a in sweep_results["train_acc"]],
+        "Test Acc": [f"{a:.3f}" for a in sweep_results["test_acc"]],
+    }
+)
+display(sweep_df)
+
+# Plot
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=all_layers, y=sweep_results["train_acc"], mode="lines+markers", name="Train"))
+fig.add_trace(go.Scatter(x=all_layers, y=sweep_results["test_acc"], mode="lines+markers", name="Test"))
+fig.add_vline(x=PROBE_LAYER, line_dash="dash", line_color="gray", annotation_text=f"Probe layer ({PROBE_LAYER})")
+fig.update_layout(
+    title="Layer Sweep: Difference-of-Means Accuracy on Cities Dataset",
+    xaxis_title="Layer",
+    yaxis_title="Accuracy",
+    yaxis_range=[0.4, 1.05],
+    height=400,
+    width=800,
+)
+fig.show()
+
+best_layer = all_layers[int(np.argmax(sweep_results["test_acc"]))]
+print(f"\nBest layer by test accuracy: {best_layer} ({max(sweep_results['test_acc']):.3f})")
+print(f"Configured probe layer: {PROBE_LAYER} ({sweep_results['test_acc'][PROBE_LAYER]:.3f})")
+
 # %%
