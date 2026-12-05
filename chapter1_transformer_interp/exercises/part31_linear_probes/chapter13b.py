@@ -1,9 +1,5 @@
 # %%
-LOAD_MODEL=True
 LOAD_DATASETS=True
-USE_SMALL_MODEL=False
-RECOMPUTE_ACTIVATIONS=False
-RECOMPUTE_PCA=False
 import arena_lib
 
 exercises_dir, section_dir = arena_lib.setup("1.3.1")
@@ -68,5 +64,72 @@ def delete_gpu_tensors(silently = True):
 # %%
 
 delete_gpu_tensors()
+
+# %%
+
+import pickle
+
+# load activations, labels_dict, and statements_dict from files,
+# or None if the files are not there
+
+try:
+    with open("activations.pkl", "rb") as f:
+        activations = pickle.load(f)
+except FileNotFoundError:
+    activations = None
+
+try:
+    with open("labels_dict.pkl", "rb") as f:
+        labels_dict = pickle.load(f)
+except FileNotFoundError:
+    labels_dict = None
+
+try:
+    with open("statements_dict.pkl", "rb") as f:
+        statements_dict = pickle.load(f)
+except FileNotFoundError:
+    statements_dict = None
+
+# %%
+
+if LOAD_DATASETS:
+    # HF mirrors of the files we use from each repo (same paths as the originals)
+    GOT_ROOT = Path(snapshot_download("arena-education/geometry-of-truth", repo_type="dataset"))
+    DD_ROOT = Path(snapshot_download("arena-education/deception-detection", repo_type="dataset"))
+
+    GOT_DATASETS = GOT_ROOT / "datasets"
+    DD_DATA = DD_ROOT / "data"
+
+# %%
+
+DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
+if LOAD_DATASETS:
+    datasets = {}
+    for name in DATASET_NAMES:
+        df = pd.read_csv(GOT_DATASETS / f"{name}.csv")
+        datasets[name] = df
+        print(f"\n{name}: {len(df)} statements ({df['label'].sum()} true, {(1 - df['label']).sum():.0f} false)")
+        display(df.head(4))
+
+# %%
+
+# Create train/test splits for all datasets
+t.manual_seed(42)
+train_acts, test_acts = {}, {}
+train_labels, test_labels = {}, {}
+
+for name in DATASET_NAMES:
+    acts = activations[name]
+    labs = labels_dict[name]
+    n = len(acts)
+    perm = t.randperm(n)
+    n_train = int(0.8 * n)
+
+    train_acts[name] = acts[perm[:n_train]]
+    test_acts[name] = acts[perm[n_train:]]
+    train_labels[name] = labs[perm[:n_train]]
+    test_labels[name] = labs[perm[n_train:]]
+
+    print(f"{name}: train={n_train}, test={n - n_train}")
 
 # %%
