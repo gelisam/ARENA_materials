@@ -1,5 +1,9 @@
 # %%
-DEBUG=False
+LOAD_MODEL=False
+LOAD_DATASETS=True
+USE_SMALL_MODEL=False
+RECOMPUTE_ACTIVATIONS=False
+RECOMPUTE_PCA=True
 import arena_lib
 
 exercises_dir, section_dir = arena_lib.setup("1.3.1")
@@ -92,7 +96,7 @@ except FileNotFoundError:
 
 # %%
 
-if not activations:
+if LOAD_DATASETS:
     # HF mirrors of the files we use from each repo (same paths as the originals)
     GOT_ROOT = Path(snapshot_download("arena-education/geometry-of-truth", repo_type="dataset"))
     DD_ROOT = Path(snapshot_download("arena-education/deception-detection", repo_type="dataset"))
@@ -102,17 +106,17 @@ if not activations:
 
 # %%
 
-if not activations:
+if LOAD_MODEL:
     load_dotenv(dotenv_path=str(exercises_dir / ".env"))
     HF_TOKEN = os.getenv("HF_TOKEN")
     assert HF_TOKEN, "Please set HF_TOKEN in your chapter1_transformer_interp/exercises/.env file"
 
 # %%
 
-if not activations:
+if LOAD_MODEL:
     MODEL_NAME = "meta-llama/Llama-2-13b-hf"
 
-    if DEBUG:
+    if USE_SMALL_MODEL:
         MODEL_NAME = "meta-llama/Llama-2-7b-hf"
 
     print(f"{LOW_GPU_MEM=}")
@@ -149,7 +153,7 @@ delete_gpu_tensors()
 # %%
 
 DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
-if not activations:
+if LOAD_DATASETS:
     datasets = {}
     for name in DATASET_NAMES:
         df = pd.read_csv(GOT_DATASETS / f"{name}.csv")
@@ -159,96 +163,90 @@ if not activations:
 
 # %%
 
-if not activations:
+delete_gpu_tensors()
+
+def extract_activations(
+    statements: list[str],
+    model: LlamaForCausalLM,
+    tokenizer: LlamaTokenizer,
+    layers: list[int],
+    batch_size: int = 25,
+) -> dict[int, Float[Tensor, "n_statements d_model"]]:
+    """
+    Extract last-token hidden state activations from specified layers for a list of statements.
+
+    Args:
+        statements: List of text statements to process.
+        model: A HuggingFace causal language model.
+        tokenizer: The corresponding tokenizer.
+        layers: List of layer indices (0-indexed) to extract activations from.
+        batch_size: Number of statements to process at once.
+
+    Returns:
+        Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
+    """
+    # {layer_number: list([batch d_model])}
+    r = {}
+    for i in layers:
+        r[i] = []
+
+    with t.inference_mode():
+        for i in tqdm(range(0, len(statements), batch_size), desc="Extracting activations"):
+            next_i = min(i + batch_size, len(statements))
+            tokens = tokenizer(
+                statements[i:next_i],
+                padding=True,
+                return_tensors="pt"
+            ).to(device)
+            gpu_tensors.append(tokens)
+
+            output = model(**tokens, output_hidden_states=True)
+            gpu_tensors.append(output)
+
+
+            # [1+n_layers] [batch seq d_model]
+            # (tuple of tensors)
+            hidden_states = output.hidden_states
+
+            n_layers = len(hidden_states) - 1
+            output_ix = n_layers
+            batch, seq, d_model = hidden_states[0].shape
+
+            # batch seq
+            # [[1,1,1,0,0,0]
+            # ,[1,1,1,1,0,0]
+            # ]
+            attention_mask = tokens.attention_mask
+
+            # batch
+            # [3,4]
+            last_token_ix = attention_mask.sum(dim=1)
+            gpu_tensors.append(last_token_ix)
+
+            for i in layers:
+                # batch d_model
+                activations = hidden_states[i+1][range(batch), last_token_ix-1].cpu().float()
+
+                r[i].append(activations)
+
+            del tokens
+            del output
+            del last_token_ix
+            delete_gpu_tensors(silently=True)
+
+    # {layer_number: [batch d_model]}
+    for i in layers:
+        r[i] = t.cat(r[i], dim=0)
     delete_gpu_tensors()
-
-    model.eval()
-
-    def extract_activations(
-        statements: list[str],
-        model: LlamaForCausalLM,
-        tokenizer: LlamaTokenizer,
-        layers: list[int],
-        batch_size: int = 25,
-    ) -> dict[int, Float[Tensor, "n_statements d_model"]]:
-        """
-        Extract last-token hidden state activations from specified layers for a list of statements.
-
-        Args:
-            statements: List of text statements to process.
-            model: A HuggingFace causal language model.
-            tokenizer: The corresponding tokenizer.
-            layers: List of layer indices (0-indexed) to extract activations from.
-            batch_size: Number of statements to process at once.
-
-        Returns:
-            Dictionary mapping layer index to tensor of activations (on CPU, float32), shape [n_statements, d_model].
-        """
-        if DEBUG:
-            statements = statements[:3]
-
-        # {layer_number: list([batch d_model])}
-        r = {}
-        for i in layers:
-            r[i] = []
-
-        with t.inference_mode():
-            for i in tqdm(range(0, len(statements), batch_size), desc="Extracting activations"):
-                next_i = min(i + batch_size, len(statements))
-                tokens = tokenizer(
-                    statements[i:next_i],
-                    padding=True,
-                    return_tensors="pt"
-                ).to(device)
-                gpu_tensors.append(tokens)
-
-                output = model(**tokens, output_hidden_states=True)
-                gpu_tensors.append(output)
+    return r
 
 
-                # [1+n_layers] [batch seq d_model]
-                # (tuple of tensors)
-                hidden_states = output.hidden_states
-
-                n_layers = len(hidden_states) - 1
-                output_ix = n_layers
-                batch, seq, d_model = hidden_states[0].shape
-
-                # batch seq
-                # [[1,1,1,0,0,0]
-                # ,[1,1,1,1,0,0]
-                # ]
-                attention_mask = tokens.attention_mask
-
-                # batch
-                # [3,4]
-                last_token_ix = attention_mask.sum(dim=1)
-                gpu_tensors.append(last_token_ix)
-
-                for i in layers:
-                    # batch d_model
-                    activations = hidden_states[i+1][range(batch), last_token_ix-1].cpu().float()
-
-                    r[i].append(activations)
-
-                del tokens
-                del output
-                del last_token_ix
-                delete_gpu_tensors(silently=True)
-
-        # {layer_number: [batch d_model]}
-        for i in layers:
-            r[i] = t.cat(r[i], dim=0)
-        delete_gpu_tensors()
-        return r
-
-
-    if not DEBUG:
-        tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
+if RECOMPUTE_ACTIVATIONS:
+    tests.test_extract_activations(extract_activations, model, tokenizer, PROBE_LAYER, D_MODEL)
 
 # %%
 
-if not activations:
+if RECOMPUTE_ACTIVATIONS:
     # Extract activations at the probe layer for all datasets
     activations = {}
     labels_dict = {}
@@ -320,64 +318,66 @@ def get_pca_components(
     top_k_vectors = eigvectors[:, range(-1,-k-1,-1)]  # d_model k
     return top_k_vectors
 
-
-tests.test_get_pca_components(get_pca_components, activations["cities"], D_MODEL)
+if RECOMPUTE_PCA:
+    tests.test_get_pca_components(get_pca_components, activations["cities"], D_MODEL)
 
 # %%
 
-fig = make_subplots(rows=1, cols=3, subplot_titles=DATASET_NAMES)
+if RECOMPUTE_PCA:
+    fig = make_subplots(rows=1, cols=3, subplot_titles=DATASET_NAMES)
 
-for i, name in enumerate(DATASET_NAMES):
-    acts = activations[name]
-    label_text = labels_dict[name]
-    prompts = statements_dict[name]
-    pcs = get_pca_components(acts, k=2)
-    X_centered = acts - acts.mean(dim=0)
-    projected = (X_centered @ pcs).numpy()
+    for i, name in enumerate(DATASET_NAMES):
+        acts = activations[name]
+        label_text = labels_dict[name]
+        prompts = statements_dict[name]
+        pcs = get_pca_components(acts, k=2)
+        X_centered = acts - acts.mean(dim=0)
+        projected = (X_centered @ pcs).numpy()
 
-    # Compute variance explained
-    total_var = X_centered.var(dim=0).sum().item()
-    pc_var = t.tensor(projected).var(dim=0)
-    pct_explained = (pc_var / total_var * 100).tolist()
+        # Compute variance explained
+        total_var = X_centered.var(dim=0).sum().item()
+        pc_var = t.tensor(projected).var(dim=0)
+        pct_explained = (pc_var / total_var * 100).tolist()
 
-    colors = ["blue" if l == 1 else "red" for l in label_text.tolist()]
-    fig.add_trace(
-        go.Scatter(
-            x=projected[:, 0],
-            y=projected[:, 1],
-            mode="markers",
-            marker=dict(color=colors, size=3, opacity=0.5),
-            name=name,
-            showlegend=False,
-            hovertext=prompts,
-            customdata=list(zip(prompts, label_text)),
-            hovertemplate=(
-                "<b>%{customdata[1]}</b><br>"
-                "%{customdata[0]}<br>"
-                "PC1: %{x:.2f}<br>"
-                "PC2: %{y:.2f}"
-                "<extra></extra>"
+        colors = ["blue" if l == 1 else "red" for l in label_text.tolist()]
+        fig.add_trace(
+            go.Scatter(
+                x=projected[:, 0],
+                y=projected[:, 1],
+                mode="markers",
+                marker=dict(color=colors, size=3, opacity=0.5),
+                name=name,
+                showlegend=False,
+                hovertext=prompts,
+                customdata=list(zip(prompts, label_text)),
+                hovertemplate=(
+                    "<b>%{customdata[1]}</b><br>"
+                    "%{customdata[0]}<br>"
+                    "PC1: %{x:.2f}<br>"
+                    "PC2: %{y:.2f}"
+                    "<extra></extra>"
+                ),
             ),
-        ),
-        row=1,
-        col=i + 1,
+            row=1,
+            col=i + 1,
+        )
+        fig.update_xaxes(title_text=f"PC1 ({pct_explained[0]:.1f}%)", row=1, col=i + 1)
+        fig.update_yaxes(title_text=f"PC2 ({pct_explained[1]:.1f}%)", row=1, col=i + 1)
+
+    # Add a legend manually
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", marker=dict(color="blue", size=8), name="True"))
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", marker=dict(color="red", size=8), name="False"))
+
+    fig.update_layout(
+        title="PCA of Truth Representations (Layer 14, Last Token)",
+        height=400,
+        width=1200,
     )
-    fig.update_xaxes(title_text=f"PC1 ({pct_explained[0]:.1f}%)", row=1, col=i + 1)
-    fig.update_yaxes(title_text=f"PC2 ({pct_explained[1]:.1f}%)", row=1, col=i + 1)
-
-# Add a legend manually
-fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", marker=dict(color="blue", size=8), name="True"))
-fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", marker=dict(color="red", size=8), name="False"))
-
-fig.update_layout(
-    title="PCA of Truth Representations (Layer 14, Last Token)",
-    height=400,
-    width=1200,
-)
-fig.show()
+    fig.show()
 
 # %%
 
 # Q: What do you observe about the separation between true and false statements?
 # A: They are cleanly separated, which means that, surprisingly, truth is the
 #    most important direction in d_model!
+# %%
