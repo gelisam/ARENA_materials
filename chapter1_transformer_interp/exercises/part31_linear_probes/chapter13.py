@@ -148,9 +148,8 @@ delete_gpu_tensors()
 
 # %%
 
+DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
 if not activations:
-    DATASET_NAMES = ["cities", "sp_en_trans", "larger_than"]
-
     datasets = {}
     for name in DATASET_NAMES:
         df = pd.read_csv(GOT_DATASETS / f"{name}.csv")
@@ -325,3 +324,60 @@ def get_pca_components(
 tests.test_get_pca_components(get_pca_components, activations["cities"], D_MODEL)
 
 # %%
+
+fig = make_subplots(rows=1, cols=3, subplot_titles=DATASET_NAMES)
+
+for i, name in enumerate(DATASET_NAMES):
+    acts = activations[name]
+    label_text = labels_dict[name]
+    prompts = statements_dict[name]
+    pcs = get_pca_components(acts, k=2)
+    X_centered = acts - acts.mean(dim=0)
+    projected = (X_centered @ pcs).numpy()
+
+    # Compute variance explained
+    total_var = X_centered.var(dim=0).sum().item()
+    pc_var = t.tensor(projected).var(dim=0)
+    pct_explained = (pc_var / total_var * 100).tolist()
+
+    colors = ["blue" if l == 1 else "red" for l in label_text.tolist()]
+    fig.add_trace(
+        go.Scatter(
+            x=projected[:, 0],
+            y=projected[:, 1],
+            mode="markers",
+            marker=dict(color=colors, size=3, opacity=0.5),
+            name=name,
+            showlegend=False,
+            hovertext=prompts,
+            customdata=list(zip(prompts, label_text)),
+            hovertemplate=(
+                "<b>%{customdata[1]}</b><br>"
+                "%{customdata[0]}<br>"
+                "PC1: %{x:.2f}<br>"
+                "PC2: %{y:.2f}"
+                "<extra></extra>"
+            ),
+        ),
+        row=1,
+        col=i + 1,
+    )
+    fig.update_xaxes(title_text=f"PC1 ({pct_explained[0]:.1f}%)", row=1, col=i + 1)
+    fig.update_yaxes(title_text=f"PC2 ({pct_explained[1]:.1f}%)", row=1, col=i + 1)
+
+# Add a legend manually
+fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", marker=dict(color="blue", size=8), name="True"))
+fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", marker=dict(color="red", size=8), name="False"))
+
+fig.update_layout(
+    title="PCA of Truth Representations (Layer 14, Last Token)",
+    height=400,
+    width=1200,
+)
+fig.show()
+
+# %%
+
+# Q: What do you observe about the separation between true and false statements?
+# A: They are cleanly separated, which means that, surprisingly, truth is the
+#    most important direction in d_model!
