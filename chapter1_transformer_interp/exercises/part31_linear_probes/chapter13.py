@@ -138,6 +138,9 @@ if not activations:
     print(f"Model: {MODEL_NAME}")
     print(f"Layers: {NUM_LAYERS}, Hidden dim: {D_MODEL}")
     print(f"Probe layer: {PROBE_LAYER}, Intervene layer: {INTERVENE_LAYER}")
+else:
+    D_MODEL = 5120
+
 
 # %%
 
@@ -291,5 +294,34 @@ if not activations:
 print(activations)
 print(labels_dict)
 print(statements_dict)
+
+# %%
+
+import torch.linalg as linalg
+
+def get_pca_components(
+    activations: Float[Tensor, "n d_model"],
+    k: int = 2,
+) -> Float[Tensor, "d_model k"]:
+    """
+    Compute the top-k principal components of the activation matrix.
+
+    Args:
+        activations: Activation matrix, shape [n_samples, d_model].
+        k: Number of principal components to return.
+
+    Returns:
+        Matrix of top-k eigenvectors as columns, shape [d_model, k].
+    """
+    batch, d_model = activations.shape
+    mean = t.mean(activations, dim=0)  # d_model
+    mean_centered = activations - mean  # batch d_model
+    covariance_matrix = t.cov(mean_centered.T)  # d_model d_model
+    eigvalues, eigvectors = linalg.eigh(covariance_matrix)  # d_model, d_model d_model
+    top_k_vectors = eigvectors[:, range(-1,-k-1,-1)]  # d_model k
+    return top_k_vectors
+
+
+tests.test_get_pca_components(get_pca_components, activations["cities"], D_MODEL)
 
 # %%
