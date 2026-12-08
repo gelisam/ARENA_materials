@@ -20,9 +20,11 @@ Most of the rest of this file describes how to create the master notebook file. 
 
 - The master notebook file will look a lot like the solutions Colab, except with the following differences:
 - Exercise code is formatted in a special way: solutions code (i.e. what goes into the solutions Colab / Python file) is wrapped in `# SOLUTION ... # END SOLUTION`, and exercises code (i.e. what the user sees in the exercises Colab / Streamlit page) is commented out and wrapped in `# EXERCISE ... # END EXERCISE`
+- Exercise markdown cells rate the exercise as `Difficulty: N` and `Importance: N` (N from 0 to 5) inside a quoted ```` ```yaml ```` block. The generated files show these as emoji bars, e.g. `Difficulty: 2` becomes `Difficulty: 🔴🔴⚪⚪⚪` and `Importance: 3` becomes `Importance: 🔵🔵🔵⚪⚪`.
 - You can also add filters and tags to cells, to increase control over what happens to them:
 	- **Filters** mean a cell is excluded from certain files, e.g. `# FILTERS: ~py` to exclude a code cell from the Python solutions file, or `FILTERS: colab` for a markdown cell which should only appear in the Colabs
 	- **Tags** mean a cell is treated in a special way, e.g. `# TAGS: main` to wrap the contents of a code cell in an `if MAIN:` block, or `TAGS: st-dropdown[Click me!]` to wrap the contents of a markdown cell in a dropdown that says "Click me!" in the Streamlit page
+	- **Reference-only** code (already provided in a utils / game module, so students shouldn't paste it in) is marked with `` ```python no-copy `` on a markdown fence, or `TAGS: no-copy` on a code cell; see [Reference-only code blocks](#reference-only-code-blocks-no-copy)
 
 # Details on creating `master.ipynb`
 
@@ -162,6 +164,23 @@ Using `TAGS` allows for other kinds of special behaviours. Here are all the curr
 - `html` (for markdown cells) affects this cell in Colabs: it'll appear as the HTML output of the previous cell. This is useful if e.g. this markdown cell contains an iframe with Plotly output from some exercise, and you want it to be visible in the solutions Colab.
 - `st-dropdown` (for markdown cells) wraps the Streamlit content in a dropdown. For example, using `st-dropdown[Click this dropdown]` will wrap the markdown in a dropdown in Streamlit that says "Click this dropdown", but in both Colabs it'll just be a regular markdown cell with no dropdown. It's often used in combination with `html` (because we want people to have an option not to see the solution output if they don't want to).
 - `master-comment` (for code cells) will wrap the code cell in comments when creating `master.py` from `master.ipynb`. I use this for the cells with `%pip install` or other commands like that, because otherwise they cause annoying syntax errors in `master.py`.
+- `no-copy` (for code cells) marks the cell as **reference only** on the website: its code block gets a crossed-out copy button (tooltip: "Reference only: Don't copy this code into your exercises file.") instead of a working one. Both Colabs and `solutions.py` are unaffected, so the cell still runs as normal there. Can't be used on exercise cells (students are meant to copy those). Tags are comma-separated with no spaces, e.g. `TAGS: [main,no-copy]`.
+
+### Reference-only code blocks (`no-copy`)
+
+Some code is shown only so students can read it, because it's already provided for them (e.g. a class imported from `utils.py` or `game.py`), and pasting it into their exercises file would overwrite the real version. Mark these instead of writing a "don't copy this in" comment as the block's first line:
+
+- **In a markdown cell**, add `no-copy` after the language on the opening fence:
+
+	````
+	```python no-copy
+	class Environment:
+	    ...
+	```
+	````
+
+	This works for any language (`` ```bash no-copy ``), inside blockquotes and `<details>` dropdowns too. On the website the fence becomes `` ```{.python .no-copy} `` (a Python-Markdown attribute list, rendered as `<div class="no-copy codehilite">`), and in both Colabs it becomes a plain `` ```python `` fence. GitHub and Jupyter already ignore everything after the language, so the master renders normally there too.
+- **For a whole code cell**, use the `no-copy` tag (see above).
 
 ### Examples
 
@@ -322,7 +341,7 @@ Everything else in the pipeline (Colab notebooks, Streamlit pages) is completely
 
 Both steps require `ruff` to be installed (the pipeline will print a warning and skip if it's not available).
 
-## System requirements - what each day needs (GPU, runtime, Colab, downloads, RAM, API keys)
+## System requirements - what each day needs (GPU, runtime, Colab, downloads, RAM, API keys, API cost)
 
 One table, `infrastructure/core/system_requirements.yaml`, keyed by day. The build fails if a day with a master file has no entry (`null` for a stub day). The website injects each day's "System Requirements" dropdown before its `# Introduction` and lists every day on `/system-requirements/`; the build adds the same dropdown to the Colab notebooks. The schema is at the top of `conversion/requirements.py`.
 
@@ -340,7 +359,7 @@ One table, `infrastructure/core/system_requirements.yaml`, keyed by day. The bui
   - {name: OpenAI, env: OPENAI_API_KEY, required: false, for: autointerp}
 ```
 
-GPU levels (baseline: RTX A4000, 16 GiB): ⬜ `none` (unused, or CPU is as fast), 🟩 `optional` (faster, fine on CPU), 🟨 `recommended` (exercises fine on CPU, training takes ages), 🟧 `mandatory` (needs a 16 GiB card), 🟥 `big` (more VRAM/TFLOPS or several GPUs; usually just one section, via `gpu_sections`). Download colours: ⬜ under 0.3 GB, 🟩 under 2 GB, 🟨 2-20 GB, 🟧 20-100 GB, 🟥 over 100 GB. Colab (free T4, 12.7 GB RAM, ~78 GB disk): 🟢 `works` · 🟡 `partial` · ❓ `untested` · 🔴 `no`; anything but `works` needs a `note` saying why. Runtime excludes downloads and API calls; CPU `N/A` where a CPU isn't realistic. Keys: list a key only if some part of the day uses it (`required: true` is Mandatory, `false` Optional). A key that only regenerates data the course already ships isn't listed; put that code behind a flag that's `False` by default.
+GPU levels (baseline: RTX A4000, 16 GiB): ⬜ `none` (unused, or CPU is as fast), 🟩 `optional` (faster, fine on CPU), 🟨 `recommended` (exercises fine on CPU, training takes ages), 🟧 `mandatory` (needs a 16 GiB card), 🟥 `big` (more VRAM/TFLOPS or several GPUs; usually just one section, via `gpu_sections`). Download colours: ⬜ under 0.3 GB, 🟩 under 2 GB, 🟨 2-20 GB, 🟧 20-100 GB, 🟥 over 100 GB. Colab (which runtime the day needs): 🟩 `free` (T4, 15 GiB, 12.7 GB RAM, ~78 GB disk) · 🟨 `pro_recommended` (runs on the free T4, but some cell takes over 10 minutes there, or it only just fits in memory; Colab Pro's L4 is the comfortable choice) · 🟧 `pro` (needs the L4, 22.5 GiB) · 🟥 `big` (a pricier card: A100 or G4) · ❓ `untested`. `untested` and `pro_recommended` need a `note` (what is in doubt / what is slow); on the others a `note` says what to skip or change. Runtime excludes downloads and API calls; CPU `N/A` where a CPU isn't realistic. Keys: list a key only if some part of the day uses it (`required: true` is Mandatory, `false` Optional). A key that only regenerates data the course already ships isn't listed; put that code behind a flag that's `False` by default. API cost (`api_cost`, optional): the spend in USD for one run of the day's solutions with the default models, bonus sections excluded; give it for every day that makes paid API calls, and update it when a default model or sample count changes. `measured: "YYYY-MM-DD"` marks a figure billed by OpenRouter; without it the figure is an estimate from reading the code and is shown with a `?`. `low`/`high` give the range (over measured runs, or of the estimate), `at_least: true` marks a run stopped at a spending cap, and `detail` rows (section, model, calls, tokens, cost) fill a nested "Detailed API cost" dropdown inside the System Requirements dropdown.
 
 `python scripts/requirements_table.py [--json | --site-json]` (from `infrastructure/core`) prints the table, or writes the JSON the website reads (`system_requirements.json`, regenerated by CI).
 

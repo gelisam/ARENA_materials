@@ -21,7 +21,8 @@ import torch.nn.functional as F
 import wandb
 from IPython.core.display import HTML
 from IPython.display import display
-from jaxtyping import Float, Int
+from jaxtyping import Float, Int, UInt
+from liveplot import LivePlot
 from torch import Tensor, optim
 from torch.utils.data import DataLoader, DistributedSampler
 from tqdm.auto import tqdm
@@ -33,7 +34,7 @@ import part3_optimization.tests as tests
 from fundamentals_utils import IMAGENET_TRANSFORM, CIFAR10
 from part2_cnns.solutions import Linear, ResNet34, get_resnet_for_feature_extraction
 from part3_optimization.utils import plot_fn, plot_fn_with_points
-from arena_lib.plot import bar, imshow, line
+from arena_lib.plot import bar, imshow
 
 # Cap the number of CPU threads PyTorch uses. On machines with many cores the default of one
 # thread per core makes small CPU tensor operations much slower
@@ -105,7 +106,7 @@ if MAIN:
 class SGD:
     def __init__(
         self,
-        params: Iterable[t.nn.parameter.Parameter],
+        params: Iterable[Tensor],
         lr: float,
         momentum: float = 0.0,
         weight_decay: float = 0.0,
@@ -152,7 +153,7 @@ if MAIN:
 class RMSprop:
     def __init__(
         self,
-        params: Iterable[t.nn.parameter.Parameter],
+        params: Iterable[Tensor],
         lr: float = 0.01,
         alpha: float = 0.99,
         eps: float = 1e-08,
@@ -206,7 +207,7 @@ if MAIN:
 class Adam:
     def __init__(
         self,
-        params: Iterable[t.nn.parameter.Parameter],
+        params: Iterable[Tensor],
         lr: float = 0.001,
         betas: tuple[float, float] = (0.9, 0.999),
         eps: float = 1e-08,
@@ -257,7 +258,7 @@ if MAIN:
 class AdamW:
     def __init__(
         self,
-        params: Iterable[t.nn.parameter.Parameter],
+        params: Iterable[Tensor],
         lr: float = 0.001,
         betas: tuple[float, float] = (0.9, 0.999),
         eps: float = 1e-08,
@@ -384,7 +385,7 @@ if MAIN:
 
 def rosenbrocks_banana_func(x: Tensor, y: Tensor, a=1, b=100) -> Tensor:
     """
-    This function has a global minimum at `(a, a)` so in this case `(1, 1)`. It's characterized by a
+    This function has a global minimum at `(a, a**2)` so in this case `(1, 1)`. It's characterized by a
     long, narrow, parabolic valley (parameterized by `y = x**2`). Various gradient descent methods
     have trouble navigating this valley because they often oscillate unstably (gradients from the
     `b`-term dwarf the gradients from the `a`-term).
@@ -503,7 +504,7 @@ class ResNetFinetuner:
 
     def pre_training_setup(self):
         self.model = get_resnet_for_feature_extraction(self.args.n_classes).to(device)
-        self.optimizer = AdamW(
+        self.optimizer = t.optim.AdamW(
             self.model.out_layers[-1].parameters(),
             lr=self.args.learning_rate,
             weight_decay=self.args.weight_decay,
@@ -524,12 +525,11 @@ class ResNetFinetuner:
             shuffle=False,
         )
 
-        self.logged_variables = {"loss": [], "accuracy": []}
         self.examples_seen = 0
 
     def training_step(
         self,
-        imgs: Float[Tensor, "batch channels height width"],
+        imgs: UInt[Tensor, "batch channels height width"],
         labels: Int[Tensor, " batch"],
     ) -> Float[Tensor, ""]:
         """Perform a gradient update step on a single batch of data."""
@@ -546,7 +546,7 @@ class ResNetFinetuner:
         self.optimizer.zero_grad()
 
         self.examples_seen += imgs.shape[0]
-        self.logged_variables["loss"].append(loss.item())
+        self.plot.log(loss=loss.item())
         return loss
 
     @t.inference_mode()
@@ -566,52 +566,41 @@ class ResNetFinetuner:
             total_samples += len(imgs)
 
         accuracy = total_correct / total_samples
-        self.logged_variables["accuracy"].append(accuracy)
+        self.plot.log(accuracy=accuracy)
         return accuracy
 
-    def train(self) -> dict[str, list[float]]:
+    def train(self) -> LivePlot:
         self.pre_training_setup()
 
-        accuracy = self.evaluate()
+        # Loss on the left y-axis, accuracy on the right. The x-axis counts examples seen.
+        self.plot = LivePlot(
+            "loss | accuracy",
+            total=self.args.epochs * len(self.train_loader),
+            unit="examples",
+            unit_scale=self.args.batch_size,
+        )
+        self.plot["accuracy"].set_ylabel("test acc")
+        self.plot["accuracy"].set_ylim(0, 1)
+        self.plot["accuracy"].set_marker("o")
+
+        self.evaluate()
 
         for epoch in range(self.args.epochs):
             self.model.train()
+            for imgs, labels in self.plot(self.train_loader, desc=f"Training (epoch {epoch + 1}/{self.args.epochs})"):
+                self.training_step(imgs, labels)
 
-            pbar = tqdm(self.train_loader, desc="Training")
-            for imgs, labels in pbar:
-                loss = self.training_step(imgs, labels)
-                pbar.set_postfix(
-                    loss=f"{loss:.3f}",
-                    ex_seen=f"{self.examples_seen:06}",
-                    refresh=False,
-                )
+            self.evaluate()
 
-            accuracy = self.evaluate()
-            pbar.set_postfix(
-                loss=f"{loss:.3f}",
-                accuracy=f"{accuracy:.2f}",
-                ex_seen=f"{self.examples_seen:06}",
-            )
-
-        return self.logged_variables
+        self.plot.finish()
+        return self.plot
 
 # %%
 
 if MAIN:
     args = ResNetFinetuningArgs()
     trainer = ResNetFinetuner(args)
-    logged_variables = trainer.train()
-    
-    
-    line(
-        y=[logged_variables["loss"], logged_variables["accuracy"]],
-        x_max=trainer.examples_seen,
-        yaxis2_range=[0, 1],
-        use_secondary_yaxis=True,
-        labels={"x": "Examples seen", "y1": "Cross entropy loss", "y2": "Test Accuracy"},
-        title="Feature extraction with ResNet34",
-        width=800,
-    )
+    plot = trainer.train()
 
 # %%
 
@@ -673,7 +662,7 @@ class WandbResNetFinetuner(ResNetFinetuner):
 
     def training_step(
         self,
-        imgs: Float[Tensor, "batch channels height width"],
+        imgs: UInt[Tensor, "batch channels height width"],
         labels: Int[Tensor, " batch"],
     ) -> Float[Tensor, ""]:
         """Equivalent to ResNetFinetuner.training_step, but logging the loss to wandb."""
@@ -754,7 +743,7 @@ def update_args(args: WandbResNetFinetuningArgs, sampled_parameters: dict) -> Wa
 
 if MAIN:
     tests.test_sweep_config(sweep_config)
-    tests.test_update_args(update_args, sweep_config)
+    tests.test_update_args(update_args, sweep_config, WandbResNetFinetuningArgs)
 
 # %%
 
@@ -775,6 +764,7 @@ def train():
     trainer = WandbResNetFinetuner(args)
     trainer.train()
 
+# %%
 
 if MAIN:
     sweep_id = wandb.sweep(sweep=sweep_config, project="day3-resnet-sweep")
@@ -1102,6 +1092,7 @@ def dist_train_resnet_from_scratch(rank, world_size):
     trainer.train()
     dist.destroy_process_group()
 
+# %%
 
 if MAIN:
     world_size = t.cuda.device_count()

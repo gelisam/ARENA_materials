@@ -111,7 +111,7 @@ View [this interactive map](https://link.excalidraw.com/l/9KwMnW35Xt8/86r7xyurK0
 Highlighting a few important things which the map should make clear:
 
 - There's no required order to go through this material in! With the exception of the first few chunks of section 1️⃣ you can basically pick whatever you want to work through, depending on what your objectives are. The map shows the dependencies between different sections, which you can use to guide your work.
-- Some sections of material are still in development, and will continue to be added to over October & November (although development will mostly be paused during the middle of October, while I'm going through an interview process). We're open to suggestions or recommendations for how to improve / add to this material further!
+- Some sections of material are still in development. We're open to suggestions or recommendations for how to improve / add to this material further!
 
 ### 1️⃣ Intro to SAE Interpretability
 
@@ -159,12 +159,12 @@ We plan to add a second half to this section which covers evals, but this is cur
 r'''
 ## A note on memory usage
 
-In these exercises, we'll be loading some pretty large models into memory (e.g. Gemma 2-2B and its SAEs, as well as a host of other models in later sections of the material). It's useful to have functions which can help profile memory usage for you, so that if you encounter OOM errors you can try and clear out unnecessary models. For example, we've found that with the right memory handling (i.e. deleting models and objects when you're not using them any more) it should be possible to run all the exercises in this material on a Colab Pro notebook, and all the exercises minus the handful involving Gemma on a free Colab notebook.
+In these exercises, we'll be loading some pretty large models into memory (e.g. Gemma 2-2B and its SAEs, as well as a host of other models in later sections of the material). It's useful to have functions which can help profile memory usage for you, so that if you encounter OOM errors you can try and clear out unnecessary models. For example, we've found that with the right memory handling (i.e. deleting models and objects when you're not using them any more) it should be possible to run the notebook top to bottom on a free Colab (see System Requirements).
 
 <details>
 <summary>GPU memory requirements</summary>
 
-Run top to bottom, the notebook peaks at about 24 GB of GPU memory. On GPUs with less than 28 GiB (e.g. Colab's 16 GB T4), `LOW_GPU_MEM` is set automatically, and the notebook then fits in about 15 GB: `gemma-2b-it` (in the patch scoping exercises) is loaded in bfloat16 rather than float32 (and GPT-2 and its SAEs are moved to the CPU to make room for it), and the `sae_vis` visualizations in section 3 use smaller minibatches. The minibatches don't change any results; bfloat16 changes the patch scoping numbers and generations slightly.
+Run top to bottom, the notebook peaks at about 24 GB of GPU memory. On GPUs with less than 28 GiB (e.g. Colab's 16 GB T4), `LOW_GPU_MEM` is set automatically, and the notebook then fits in about 15 GB: `gemma-2b-it` (in the patch scoping exercises) is loaded in bfloat16 rather than float32, and the `sae_vis` visualizations in section 3 use smaller minibatches. The minibatches don't change any results; bfloat16 changes the patch scoping numbers and generations slightly.
 
 </details>
 
@@ -227,7 +227,7 @@ utils.print_memory_status()
 Reserved = 39.56 GB
 Free = 24.66</pre>
 
-Mission success! We've managed to free up a lot of memory. Note that the code which moves all objects collected by the garbage collector to the CPU is often necessary to free up the memory. We can't just delete the objects directly because PyTorch can still sometimes keep references to them (i.e. their tensors) in memory. In fact, if you add code to the for loop above to print out `obj.shape` when `obj` is a tensor, you'll see that a lot of those tensors are actually Gemma model weights, even once you've deleted `gemma_2_2b`.
+Mission success! We've managed to free up a lot of memory. Note that the code which moves all objects collected by the garbage collector to the CPU is often necessary to free up the memory. We can't just delete the objects directly because PyTorch can still sometimes keep references to them (i.e. their tensors) in memory. In fact, if you add code to the for loop above to print out `obj.shape` when `obj` is a tensor, you'll see that a lot of those tensors are actually Gemma model weights, even once you've deleted `gemma_2_2b`. The catch is that the moved objects then take up host RAM (Colab's free tier has only 12.7 GB), so in this notebook we free models we won't use again with `utils.free_large_globals(globals())`, which deletes every variable holding over 0.1 GB of tensors (and IPython's output history, which can also hold references).
 
 </details>
 '''
@@ -281,10 +281,9 @@ import plotly.express as px
 import requests
 import torch as t
 from datasets import load_dataset
-from dotenv import load_dotenv
 from huggingface_hub import hf_hub_download
 from IPython.display import HTML, IFrame, display
-from jaxtyping import Float, Int
+from jaxtyping import Float, Int, Real
 from openai import OpenAI
 from rich import print as rprint
 from rich.table import Table
@@ -295,6 +294,8 @@ from sae_lens import (
     HookedSAETransformer,
     LanguageModelSAERunnerConfig,
     LoggingConfig,
+    LanguageModelSAETrainingRunner,
+    upload_saes_to_huggingface,
 )
 from sae_lens.loading.pretrained_saes_directory import get_pretrained_saes_directory
 from sae_vis import SaeVisConfig, SaeVisData, SaeVisLayoutConfig
@@ -886,8 +887,8 @@ r'''
 ### Exercise - find interesting latents
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 5-15 minutes on this exercise.
 > ```
@@ -1274,8 +1275,8 @@ r'''
 ### Exercise - get the activation distribution
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 15-30 minutes on this exercise.
 > ```
@@ -1386,8 +1387,8 @@ r'''
 ### Exercise - find max activating examples
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 15-30 minutes on this exercise.
 > ```
@@ -1423,7 +1424,7 @@ def get_k_largest_indices(x: Float[Tensor, "batch seq"], k: int, buffer: int = 0
 
 
 # FILTERS: ~py
-x = t.arange(40, device=device).reshape((2, 20))
+x = t.arange(40, device=device, dtype=t.float32).reshape((2, 20))
 x[0, 10] += 50  # 2nd highest value
 x[0, 11] += 100  # highest value
 x[1, 1] += 150  # not inside buffer (it's less than 3 from the start of the sequence)
@@ -1433,8 +1434,8 @@ assert top_indices.tolist() == [[0, 11], [0, 10]]
 
 
 def index_with_buffer(
-    x: Float[Tensor, "batch seq"], indices: Int[Tensor, "k 2"], buffer: int | None = None
-) -> Float[Tensor, " k *buffer_x2_plus1"]:
+    x: Real[Tensor, "batch seq"], indices: Int[Tensor, "k 2"], buffer: int | None = None
+) -> Real[Tensor, " k *buffer_x2_plus1"]:
     """
     Indexes into `x` with `indices` (which should have come from the `get_k_largest_indices`
     function), and takes a +-buffer range around each indexed element. If `indices` are less than
@@ -1528,7 +1529,7 @@ r'''
 # ! TAGS: []
 
 r'''
-You should fill in the following function. It should return `data` as a list of tuples of the form `(max activation, list of string tokens, sequence position)`, and if `display` is True then it should also call `display_top_seqs` on this data (you'll find this function helpful when we implement autointerp later!).
+You should fill in the following function. It should return `data` as a list of tuples of the form `(max activation, list of string tokens, sequence position)`, which you can pass to `display_top_seqs` (you'll find this function helpful when we implement autointerp later!).
 '''
 
 # ! CELL TYPE: code
@@ -1577,18 +1578,18 @@ def fetch_max_activating_examples(
     return sorted(data, key=lambda x: x[0], reverse=True)[:k]
     # END SOLUTION
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-# HIDE
-if MAIN:
-    # Fetch & display the results
-    buffer = 10
-    data = fetch_max_activating_examples(gpt2, gpt2_sae, gpt2_act_store, latent_idx=9, buffer=buffer, k=5)
-    display_top_seqs(data)
+# Fetch & display the results
+buffer = 10
+data = fetch_max_activating_examples(gpt2, gpt2_sae, gpt2_act_store, latent_idx=9, buffer=buffer, k=5)
+display_top_seqs(data)
 
-    # Test one of the results, to see if it matches the expected output
-    first_seq_str_tokens = data[0][1]
-    assert first_seq_str_tokens[buffer] == " new"
-# END HIDE
+# Test one of the results, to see if it matches the expected output
+first_seq_str_tokens = data[0][1]
+assert first_seq_str_tokens[buffer] == " new"
 
 # ! CELL TYPE: markdown
 # ! FILTERS: [soln,st]
@@ -1713,7 +1714,7 @@ def get_k_largest_indices(
 
 
 # FILTERS: ~py
-x = t.arange(40, device=device).reshape((2, 20))
+x = t.arange(40, device=device, dtype=t.float32).reshape((2, 20))
 x[0, 10] += 150  # highest value
 x[0, 11] += 100  # 2nd highest value, but won't be chosen because of overlap
 x[1, 10] += 50  # 3rd highest, will be chosen
@@ -1765,8 +1766,8 @@ r'''
 ### Exercise - get top / bottom logits
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -1846,8 +1847,8 @@ r'''
 ### Exercise - autointerp
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵⚪⚪⚪⚪
+> Difficulty: 4
+> Importance: 1
 > 
 > You should consider skipping this exercise / reading the solution unless you're really interested in autointerp.
 > ```
@@ -1897,7 +1898,7 @@ Now, let's try doing some autointerp ourselves! This will involve 3 steps:
 2. Calling `create_prompt` to create a system, user & assistant prompt for the OpenAI API which contains this data.
 3. Calling `get_autointerp_explanation` to pass these prompts to the OpenAI API and get a response.
 
-You've already implemented `fetch_max_activating_examples`, and we've given you `get_autointerp_explanation` - you just need to implement `create_prompt`.
+You've already implemented `fetch_max_activating_examples`; you'll now implement `create_prompt`, then `get_autointerp_explanation`.
 
 <details>
 <summary>Click to see recommended autointerp prompt structure</summary>
@@ -2022,18 +2023,18 @@ def get_autointerp_explanation(
     return [choice.message.content for choice in result.choices]
     # END SOLUTION
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-# HIDE
-if MAIN:
-    API_KEY = os.environ.get("OPENAI_API_KEY", None)
+API_KEY = os.environ.get("OPENAI_API_KEY", None)
 
-    if API_KEY is not None:
-        completions = get_autointerp_explanation(gpt2, gpt2_sae, gpt2_act_store, latent_idx=9, n_completions=5)
-        for i, completion in enumerate(completions):
-            print(f"Completion {i + 1}: {completion!r}")
-    else:
-        print("No API key found, not running the autointerp code.")
-# END HIDE
+if API_KEY is not None:
+    completions = get_autointerp_explanation(gpt2, gpt2_sae, gpt2_act_store, latent_idx=9, n_completions=5)
+    for i, completion in enumerate(completions):
+        print(f"Completion {i + 1}: {completion!r}")
+else:
+    print("No API key found, not running the autointerp code.")
 
 # ! CELL TYPE: markdown
 # ! FILTERS: [soln,st]
@@ -2099,8 +2100,8 @@ r'''
 ### Exercise - explore attention SAE dashboards
 
 > ```yaml
-> Difficulty: 🔴⚪⚪⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 1
+> Importance: 4
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -2162,8 +2163,8 @@ r'''
 ### Exercise - derive attention DFA
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 25-45 minutes on this exercise.
 > ```
@@ -2335,22 +2336,22 @@ def fetch_max_activating_examples_attn(
                     str_toks_dest=str_toks_dest,  # top activating dest tokens, with buffer
                     str_toks_src=str_toks_src,  # top DFA src tokens for the dest token, with buffer
                     dest_pos=buffer,  # dest token is always in the middle of its buffer
-                    src_pos=min(src_pos, buffer),  # deal with case where src token is near start
+                    src_pos=min(int(src_pos), buffer),  # deal with case where src token is near start
                 )
             )
 
     return sorted(data, key=lambda x: x.act, reverse=True)[:k]
     # END SOLUTION
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-# HIDE
-if MAIN:
-    # Test your function: compare it to dashboard above
-    # (max DFA should come from source tokens like " guns", " firearms")
-    layer = 9
-    data = fetch_max_activating_examples_attn(gpt2, attn_saes[layer], gpt2_act_store, latent_idx=2)
-    display_top_seqs_attn(data)
-# END HIDE
+# Test your function: compare it to dashboard above
+# (max DFA should come from source tokens like " guns", " firearms")
+layer = 9
+data = fetch_max_activating_examples_attn(gpt2, attn_saes[layer], gpt2_act_store, latent_idx=2)
+display_top_seqs_attn(data)
 
 # ! CELL TYPE: markdown
 # ! FILTERS: [soln,st]
@@ -2457,7 +2458,7 @@ def logits_to_ave_logit_diff(
     incorrect_toks: list[int] = incorrect_toks,
     reduction: Literal["mean", "sum"] | None = "mean",
     keep_as_tensor: bool = False,
-) -> list[float] | float:
+) -> list[float] | float | Float[Tensor, "*batch"]:
     """
     Returns the avg logit diff on a set of prompts, with fixed s2 pos and stuff.
     """
@@ -2528,8 +2529,8 @@ r'''
 ### Exercise - verify model + SAEs can still solve this
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -2617,8 +2618,8 @@ r'''
 ### Exercise - find name mover features with max activations
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -2704,8 +2705,8 @@ r'''
 ### Exercise - identify name mover heads
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to ~10 minutes on this exercise.
 > ```
@@ -2819,8 +2820,8 @@ r'''
 ### Exercise - find name mover features with DLA
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 20-40 minutes on this exercise.
 > ```
@@ -2928,8 +2929,8 @@ r'''
 ### Exercise (optional) - replicate these results, with sentiment
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > ```
 
 You can replicate these results with the sentiment-based prompts from Anthropic's [Scaling Monosemanticity](https://transformer-circuits.pub/2024/scaling-monosemanticity/#computational-sad) paper:
@@ -3066,8 +3067,8 @@ r'''
 ### Exercise - find duplicate token features with ablation
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 15-30 minutes on this exercise.
 > ```
@@ -3251,8 +3252,8 @@ r'''
 ### Exercise - compare ablation to attribution patching
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > Understanding what's happening is the important thing here; the code itself is pretty short.
@@ -3401,14 +3402,6 @@ r'''
 '''
 
 # ! CELL TYPE: markdown
-# ! FILTERS: [colab]
-# ! TAGS: []
-
-r'''
-> Note - this section may not work on standard Colabs, and we recommend getting Colab Pro. Using half precision here might also help.
-'''
-
-# ! CELL TYPE: markdown
 # ! FILTERS: []
 # ! TAGS: []
 
@@ -3424,7 +3417,7 @@ Let's first load in the SAE. We're using the [canonical recommendations](https:/
 Note that you'll probably have to go through a couple of steps before gaining access to these SAE models. You should do the following:
 
 1. Visit the [gemma-2b HuggingFace repo](https://huggingface.co/google/gemma-2b) and click "Agree and access repository".
-2. When you've been granted access, create a read token in your user settings and copy it, then paste it into a `.env` file in the directory `chapter1_transformer_interp/exercises`, as `HF_TOKEN=...`. Then you can run the cell below to load it in:
+2. When you've been granted access, create a read token in your user settings and copy it, then add it as `HF_TOKEN`: on Colab as a secret (see the System Requirements dropdown at the top), anywhere else as a line `HF_TOKEN=...` in a file called `.env` at the top of the repo (`ARENA_materials/.env`). Then re-run the setup cell at the top of the notebook, which loads it, and run the cell below:
 '''
 
 # ! CELL TYPE: code
@@ -3432,10 +3425,8 @@ Note that you'll probably have to go through a couple of steps before gaining ac
 # ! TAGS: []
 
 if MAIN and FLAG_RUN_GEMMASCOPE:
-    load_dotenv()
-
     HF_TOKEN = os.getenv("HF_TOKEN")
-    assert HF_TOKEN, "Please set HF_TOKEN in your .env file"
+    assert HF_TOKEN, "HF_TOKEN isn't set: add it (see above), then re-run the setup cell at the top"
 
     with utils.skip_noop_weight_processing():  # saves host RAM, same weights
         gemma_2_2b = HookedSAETransformer.from_pretrained_no_processing(
@@ -3517,8 +3508,8 @@ r'''
 ### Exercise - implement `generate_with_steering`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-30 minutes on completing the set of functions below.
 > ```
@@ -3699,7 +3690,7 @@ r'''
 >
 > - Different activation functions / encoder architectures e.g. **TopK**, **JumpReLU** and **Gated** models can solve problems like feature suppression and the pressure for SAEs to be continuous in standard models
 > - **End-to-end SAEs** are trained with a different loss function, encouraging them to learn features that are functionally useful for the model's output rather than just minimising MSE reconstruction error
-> - **Meta SAEs** are SAEs trained to decompose SAE activations (since we might not always expect SAE latents to be monosemantic, for reasons like **feature absorption**)
+> - **Meta SAEs** are SAEs trained to decompose the decoder directions of another SAE (since we might not always expect SAE latents to be monosemantic, for reasons like **feature absorption**)
 > - **Transcoders** are a type of SAE which learn to reconstruct a model's computation (e.g. a sparse mapping from MLP input to MLP output) rather than just reconstructing activations; they can sometimes lead to easier circuit analysis
 '''
 
@@ -4204,8 +4195,8 @@ r'''
 ### Exercise - study these SAEs
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -4230,8 +4221,8 @@ r'''
 ### Exercise - create UMAP
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 30-45 minutes on this exercise.
 > ```
@@ -4250,9 +4241,7 @@ umap = UMAP(
 umap_embedding = umap.fit_transform(values)
 ```
 
-where `values` is a numpy array (convert a tensor with `.numpy()`: recent versions of `umap-learn` don't accept torch tensors).
-
-where `values` is a tensor (make sure to have on cpu not cuda) of shape `(n_data, d)` consisting of `n_data` separate vectors. The output is an array of shape `(n_data, n_components)` containing the UMAP coordinates of each vector. Note that this might take a while to run (up to about a minute), so don't worry if it's not immediate. If you like, you can test your function by editing it to only run on a small subset of the data (say, 100 latents), and then checking that the output looks sensible. However, note that for our particular situation, the time taken for each UMAP should scale much slower than `O(n_data ** 2)`, so it should be possible to create maps from any of the SAEs you'll be loading in this section.
+where `values` is a numpy array (convert a tensor with `.detach().cpu().numpy()`: recent versions of `umap-learn` don't accept torch tensors) of shape `(n_data, d)` consisting of `n_data` separate vectors. The output is an array of shape `(n_data, n_components)` containing the UMAP coordinates of each vector. Note that this might take a while to run (up to about a minute), so don't worry if it's not immediate. If you like, you can test your function by editing it to only run on a small subset of the data (say, 100 latents), and then checking that the output looks sensible. However, note that for our particular situation, the time taken for each UMAP should scale much slower than `O(n_data ** 2)`, so it should be possible to create maps from any of the SAEs you'll be loading in this section.
 
 If we're creating a 2D UMAP then you'll want to set `n_components=2`. The `n_neighbors` and `min_dist` arguments are hyperparameters of the UMAP algorithm, which control the trade off between local structure (how many neighbors each point has) and global structure (how far apart points are). You can see the `UMAP` docstrings for more on these. In the case of your 2D UMAP, you can use `n_neighbors_visual` and `min_dist_visual` as these arguments. See the next exercise for how the other arguments `n_neighbors_cluster` etc are used.
 
@@ -4263,11 +4252,14 @@ A final note - so that the plot is more interpretable, we've included the fields
 # ! FILTERS: []
 # ! TAGS: []
 
-import hdbscan
+# Before importing numba / umap / hdbscan: cap numba's threads, and use its workqueue layer so it doesn't resize torch's
+os.environ.setdefault("NUMBA_NUM_THREADS", str(min(8, os.cpu_count() or 1)))
 import numba
-from umap import UMAP
 
 numba.config.THREADING_LAYER = "workqueue"
+
+import hdbscan
+from umap import UMAP
 
 
 def compute_sae_umap_data(
@@ -4383,14 +4375,14 @@ def compute_sae_umap_data(
     return umap_df
     # END SOLUTION
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-# HIDE
-if MAIN:
-    # This took about 40s to run for me in Colab Pro+, 80s on my VastAI A100 remote machine
-    expansion_factors = [1, 4, 16]
-    umap_df = compute_sae_umap_data(splitting_saes, autointerp_dfs, [768 * ex for ex in expansion_factors], gpt2)
-    display(umap_df.head())
-# END HIDE
+# This took about 40s to run for me in Colab Pro+, 80s on my VastAI A100 remote machine
+expansion_factors = [1, 4, 16]
+umap_df = compute_sae_umap_data(splitting_saes, autointerp_dfs, [768 * ex for ex in expansion_factors], gpt2)
+display(umap_df.head())
 
 # ! CELL TYPE: markdown
 # ! FILTERS: [soln,st]
@@ -4523,10 +4515,10 @@ custom_grey_green_color_scale = lambda n: (
     ["rgba(170,170,170,0.5)"] + px.colors.n_colors("rgb(0,120,0)", "rgb(144,238,144)", n - 1, colortype="rgb")
 )
 
-# Make sure the points for wider SAEs are on top
+# Draw the wider SAEs first, so the narrower SAEs' points are on top
 umap_df = umap_df.sort_values("sae_width", ascending=False)
 
-# Get marker size (larger for narrower SAEs)
+# Get marker size (larger for wider SAEs)
 umap_df["marker_size"] = 4 * umap_df["sae_width"] / umap_df["sae_width"].max()
 
 px.scatter(
@@ -4560,8 +4552,8 @@ r'''
 ### Exercise - add clustering
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -4762,8 +4754,8 @@ r'''
 ### Exercise - implement autointerp scoring
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 4
+> Importance: 2
 > 
 > You should spend up to 30-45 minutes on this exercise.
 > ```
@@ -5026,7 +5018,7 @@ class AutoInterp:
         predictions = [int(pred.strip()) for pred in predictions_list]
         return predictions
 
-    def score_predictions(self, predictions: list[str], scoring_examples: list[Example]) -> float:
+    def score_predictions(self, predictions: list[int], scoring_examples: list[Example]) -> float:
         classifications = [i in predictions for i in range(1, len(scoring_examples) + 1)]
         correct_classifications = [ex.is_active for ex in scoring_examples]
         return sum([c == cc for c, cc in zip(classifications, correct_classifications)]) / len(classifications)
@@ -5408,11 +5400,9 @@ Reminder - you can use `huggingface-cli delete-cache` to clear your cache if you
 # ! TAGS: []
 
 if MAIN and FLAG_RUN_GEMMASCOPE:
-    # Free Gemma-2-2B and its SAE (not used after the GemmaScope section) 
-    # before loading a second Gemma.
-    gemma_2_2b = gemma_2_2b_sae = None
-    gc.collect()
-    t.cuda.empty_cache()
+    # Free the models, SAEs and caches loaded so far (Gemma-2-2B, GPT-2 and their SAEs; none are used again) before
+    # loading a second Gemma. Deleting them, rather than moving them to the CPU, frees host RAM too.
+    utils.free_large_globals(globals())
 
     if LOW_GPU_MEM:
         # bfloat16 halves the memory (TransformerLens's weight processing would upcast it in host RAM, so skip it)
@@ -5420,15 +5410,6 @@ if MAIN and FLAG_RUN_GEMMASCOPE:
             gemma_2b_it = HookedSAETransformer.from_pretrained_no_processing(
                 "google/gemma-2b-it", device=device, dtype=t.bfloat16
             )
-        # Make room: move GPT-2 and its SAEs to the CPU (section 3 does this anyway; they aren't used before then)
-        keep = {id(m) for m in gemma_2b_it.modules()}
-        for obj in gc.get_objects():
-            try:
-                if isinstance(obj, t.nn.Module) and id(obj) not in keep and utils.get_tensors_size(obj) / 1024**3 > 0.1:
-                    obj.cpu()
-            except Exception:
-                pass
-        t.cuda.empty_cache()
     else:
         gemma_2b_it = HookedSAETransformer.from_pretrained("google/gemma-2b-it", device=device)
 
@@ -5581,8 +5562,8 @@ r'''
 ### Exercise - implement patch scoping
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -5741,8 +5722,8 @@ r'''
 ### Exercise - replicate patch scoping scale tuning results
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵⚪⚪⚪⚪
+> Difficulty: 4
+> Importance: 1
 > 
 > You should spend up to 30-45 minutes on this exercise, if you choose to attempt it.
 > ```
@@ -5771,7 +5752,7 @@ def get_patch_scoping_self_similarity(
     latent_idx: int,
     replacement_layer: int,
     diagnostic_layer: int,
-    scale: int,
+    scale: float | Float[Tensor, ""],
 ) -> tuple[float, float, float]:
     t.cuda.empty_cache()
     replacement_hook_name = get_act_name("resid_pre", replacement_layer)
@@ -6008,10 +5989,10 @@ r'''
 Like with so many things, `SAELens` makes training your SAEs relatively straightforward. The code for training is essentially:
 
 ```python
-from sae_lens import LanguageModelSAERunnerConfig, SAETrainingRunner
+from sae_lens import LanguageModelSAERunnerConfig, LanguageModelSAETrainingRunner
 
 runner_cfg = LanguageModelSAERunnerConfig(...)
-runner = SAETrainingRunner(runner_cfg)
+runner = LanguageModelSAETrainingRunner(runner_cfg)
 sae = runner.run()
 ```
 '''
@@ -6224,19 +6205,9 @@ The rest of this chapter (before evals) is split into three sections:
 # ! FILTERS: []
 # ! TAGS: [main]
 
-# We start by emptying memory of all large tensors & objects (since we'll be loading in a lot of different models in the coming sections)
-gemma_2b_it = gemma_2b_sae = None  # not used again; freeing them (rather than moving them to the CPU) saves host RAM
-gc.collect()
-THRESHOLD = 0.1  # GB
-for obj in gc.get_objects():
-    try:
-        if isinstance(obj, t.nn.Module) and utils.get_tensors_size(obj) / 1024**3 > THRESHOLD:
-            if hasattr(obj, "cuda"):
-                obj.cpu()
-            if hasattr(obj, "reset"):
-                obj.reset()
-    except:
-        pass
+# We start by freeing all large tensors & objects from earlier sections (none are used again, and we'll be loading in a
+# lot of different models in the coming sections). Deleting them, rather than moving them to the CPU, frees host RAM too.
+utils.free_large_globals(globals())
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -6452,9 +6423,10 @@ cfg = LanguageModelSAERunnerConfig(
     dtype="float32",
 )
 
-print("Comment this code out to train! Otherwise, it will load in the already trained model.")
+print("Uncomment the code below to train! Otherwise, it will load in the already trained model.")
+# Training takes ~4 h on a T4 (Colab free), ~2 h on an L4, ~25 min on an RTX 5090; fewer steps = quicker run
 # t.set_grad_enabled(True)
-# runner = SAETrainingRunner(cfg)
+# runner = LanguageModelSAETrainingRunner(cfg)
 # sae = runner.run()
 
 hf_repo_id = "arena-education/arena-demos-tinystories"
@@ -6470,8 +6442,6 @@ tinystories_sae = SAE.from_pretrained(release=hf_repo_id, sae_id=sae_id, device=
 
 r'''
 Once you've finished training your SAE, you can try using the following code from the `sae_vis` library to visualize your SAE's latents.
-
-(Note - this code comes from a branch of the `sae_vis` library, which soon will be merged into main, and will also be more closely integrated with the rest of `SAELens`. For example, this method currently works by directly taking a batch of tokens, but in the future it will probably take an `ActivationsStore` object to make things easier.)
 
 First, we get a batch of tokens from the dataset:
 '''
@@ -6537,8 +6507,8 @@ r'''
 ### Exercise - identify good and bad training curves
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵🔵
+> Difficulty: 3
+> Importance: 5
 > 
 > You should spend up to 25-40 minutes on this exercise.
 > ```
@@ -6720,9 +6690,10 @@ cfg = LanguageModelSAERunnerConfig(
     dtype="float32",
 )
 
-print("Comment this code out to train! Otherwise, it will load in the already trained model.")
+print("Uncomment the code below to train! Otherwise, it will load in the already trained model.")
+# Training takes ~1 h on a T4, ~40 min on an L4, ~8 min on an RTX 5090
 # t.set_grad_enabled(True)
-# runner = SAETrainingRunner(cfg)
+# runner = LanguageModelSAETrainingRunner(cfg)
 # sae = runner.run()
 
 hf_repo_id = "arena-education/arena-demos-attn2l"
@@ -6872,8 +6843,9 @@ cfg = LanguageModelSAERunnerConfig(
 
 
 print("This model hasn't been trained yet!")
+# Needs > 15 GB of GPU memory (a T4 runs out); at ~1.8 s/step on an L4, 300k steps would take ~6 days
 # t.set_grad_enabled(True)
-# runner = SAETrainingRunner(cfg)
+# runner = LanguageModelSAETrainingRunner(cfg)
 # sae = runner.run()
 
 # hf_repo_id = "callummcdougall/arena-demos-gemma2b"
@@ -6934,9 +6906,9 @@ cfg = LanguageModelSAERunnerConfig(
     context_size=othellogpt.cfg.n_ctx,  # = 59, we only train on tokens up to (not including) the last one
     seqpos_slice=(5, -5),  # we don't train on the first or last 5 sequence positions
     #
-    # Activations store
-    n_batches_in_buffer=32,
-    store_batch_size_prompts=16,
+    # Activations store (the buffer holds n_batches_in_buffer * 49 activations; it must be >= train_batch_size_tokens)
+    n_batches_in_buffer=128,
+    store_batch_size_prompts=128,  # othello-gpt is tiny, so run it on many games at once (~1.5x faster training)
     training_tokens=training_tokens,
     #
     # Training hyperparameters (standard)
@@ -6968,8 +6940,9 @@ cfg = LanguageModelSAERunnerConfig(
     dtype="float32",
 )
 
+# Training takes ~8 h on a T4, ~4 h on an L4, ~50 min on an RTX 5090
 # t.set_grad_enabled(True)
-# runner = SAETrainingRunner(cfg, override_dataset=override_dataset)
+# runner = LanguageModelSAETrainingRunner(cfg)
 # sae = runner.run()
 
 hf_repo_id = "arena-education/arena-demos-othellogpt"
@@ -7009,56 +6982,58 @@ def load_othello_vocab():
         "probes": vocab_dict_probes,
     }
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-if MAIN:
-    othello_tokens = hf_othello_load("tokens.pt")
-    othello_target_logits = hf_othello_load("target_logits.pt")
-    othello_linear_probes = hf_othello_load("linear_probes.pt")
-    print(f"{othello_tokens.shape=}")
+othello_tokens = hf_othello_load("tokens.pt")
+othello_target_logits = hf_othello_load("target_logits.pt")
+othello_linear_probes = hf_othello_load("linear_probes.pt")
+print(f"{othello_tokens.shape=}")
 
-    # Get live features
-    acts_post_hook_name = f"{othellogpt_sae.cfg.metadata.hook_name}.hook_sae_acts_post"
-    _, cache = othellogpt.run_with_cache_with_saes(
-        othello_tokens[:500], saes=[othellogpt_sae], names_filter=acts_post_hook_name
-    )
-    acts = cache[acts_post_hook_name]
-    alive_feats = (acts[:, 5:-5].flatten(0, 1) > 1e-8).any(dim=0).nonzero().squeeze().tolist()
-    print(f"Alive features: {len(alive_feats)}/{othellogpt_sae.cfg.d_sae}\n")
-    del cache
+# Get live features
+acts_post_hook_name = f"{othellogpt_sae.cfg.metadata.hook_name}.hook_sae_acts_post"
+_, cache = othellogpt.run_with_cache_with_saes(
+    othello_tokens[:500], saes=[othellogpt_sae], names_filter=acts_post_hook_name
+)
+acts = cache[acts_post_hook_name]
+alive_feats = (acts[:, 5:-5].flatten(0, 1) > 1e-8).any(dim=0).nonzero().squeeze().tolist()
+print(f"Alive features: {len(alive_feats)}/{othellogpt_sae.cfg.d_sae}\n")
+del cache
 
-    sae_vis_data = SaeVisData.create(
-        sae=othellogpt_sae,
-        model=othellogpt,
-        linear_probes=[
-            ("input", "theirs vs mine", othello_linear_probes["theirs vs mine"]),
-            ("output", "theirs vs mine", othello_linear_probes["theirs vs mine"]),
-            ("input", "empty", othello_linear_probes["empty"]),
-            ("output", "empty", othello_linear_probes["empty"]),
-        ],
-        tokens=othello_tokens,
-        target_logits=othello_target_logits,
-        cfg=SaeVisConfig(
-            features=alive_feats[:64],
-            seqpos_slice=(5, -5),
-            feature_centric_layout=SaeVisLayoutConfig.default_othello_layout(),
-        ),
-        vocab_dict=load_othello_vocab(),
-        verbose=True,
-        clear_memory_between_batches=True,
-    )
-    sae_vis_data.save_feature_centric_vis(
-        filename=str(section_dir / "feature_vis_othello.html"),
-        verbose=True,
-    )
+sae_vis_data = SaeVisData.create(
+    sae=othellogpt_sae,
+    model=othellogpt,
+    linear_probes=[
+        ("input", "theirs vs mine", othello_linear_probes["theirs vs mine"]),
+        ("output", "theirs vs mine", othello_linear_probes["theirs vs mine"]),
+        ("input", "empty", othello_linear_probes["empty"]),
+        ("output", "empty", othello_linear_probes["empty"]),
+    ],
+    tokens=othello_tokens[:5000],  # 5k of the 20k games: ~4x faster, still ~250k positions per latent
+    target_logits=othello_target_logits[:5000],
+    cfg=SaeVisConfig(
+        features=alive_feats[:64],
+        seqpos_slice=(5, -5),
+        feature_centric_layout=SaeVisLayoutConfig.default_othello_layout(),
+    ),
+    vocab_dict=load_othello_vocab(),
+    verbose=True,
+    clear_memory_between_batches=True,
+)
+sae_vis_data.save_feature_centric_vis(
+    filename=str(section_dir / "feature_vis_othello.html"),
+    verbose=True,
+)
 
-    # FILTERS: colab
-    # display_vis_inline(section_dir / "feature_vis_othello.html")
-    # END FILTERS
-    # FILTERS: st
-    # If this display code doesn't work, you might need to download the file & open in browser to see it
-    with open(str(section_dir / "feature_vis_othello.html")) as f:
-        display(HTML(f.read()))
-    # END FILTERS
+# FILTERS: colab
+# display_vis_inline(section_dir / "feature_vis_othello.html")
+# END FILTERS
+# FILTERS: st
+# If this display code doesn't work, you might need to download the file & open in browser to see it
+with open(str(section_dir / "feature_vis_othello.html")) as f:
+    display(HTML(f.read()))
+# END FILTERS
 
 # ! CELL TYPE: markdown
 # ! FILTERS: [soln,st]

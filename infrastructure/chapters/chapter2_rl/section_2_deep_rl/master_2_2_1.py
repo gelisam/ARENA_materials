@@ -63,7 +63,7 @@ You'll implement DQN and use it to master the famous CartPole environment (below
 >
 > - Understand the DQN algorithm
 > - Learn more about RL debugging, and build probe environments to debug your agents
-> - Create a replay buffer to store environment transitions
+> - Use a replay buffer to store environment transitions
 > - Implement DQN using PyTorch, on the CartPole environment
 '''
 
@@ -118,7 +118,7 @@ from tqdm.auto import tqdm
 warnings.filterwarnings("ignore")
 
 
-from gpu_env import CartPole, MountainCar
+from gpu_env import CartPole, GPUEnv, MountainCar
 from gpu_probe import Probe1, Probe2, Probe3, Probe4, Probe5
 from rl_utils import ENVS, AtariEnvs, LiveVideo, log_greedy_rollout_video, log_grid_video, make_envs
 import part21_dqn.tests as tests
@@ -154,6 +154,8 @@ When [Playing Atari with Deep Reinforcement Learning](https://www.cs.toronto.edu
 For a lecture on the material in this section, which provides some high-level understanding before you dive into the exercises, watch the video below:
 
 <iframe width="540" height="304" src="https://www.youtube.com/embed/_4AHUdpkarM?start=1329" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+
+[https://www.youtube.com/watch?v=_4AHUdpkarM&t=1329s](https://www.youtube.com/watch?v=_4AHUdpkarM&t=1329s)
 '''
 
 # ! CELL TYPE: markdown
@@ -302,7 +304,7 @@ r'''
 The exercises are roughly split into 4 sections:
 
 1. Implement the Q-network that maps a state to an estimated value for each action.
-2. Implement a replay buffer to store experiences $e_t = (s_t, a_t, r_{t+1}, d_{t+1}, s_{t+1})$.
+2. Read the replay buffer that stores experiences $e_t = (s_t, a_t, r_{t+1}, d_{t+1}, s_{t+1})$.
 3. Implement the policy which chooses actions based on the Q-network, plus epsilon greedy randomness to encourage exploration.
 4. Piece everything together into a training loop and train your agent.
 '''
@@ -367,8 +369,8 @@ r'''
 ### Exercise - implement `QNetwork`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -503,10 +505,10 @@ class ReplayBuffer:
         self,
         num_envs: int,
         obs_shape: tuple[int],
-        action_shape: tuple[int],
+        action_shape: tuple[int, ...],
         buffer_size: int,
         seed: int,
-        device: t.device = device,
+        device: t.device | str = device,
     ):
         self.num_envs = num_envs
         self.obs_shape = obs_shape
@@ -745,8 +747,8 @@ r'''
 ### Exercise - implement linear scheduler
 
 > ```yaml
-> Difficulty: 🔴⚪⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 1
+> Importance: 2
 > 
 > You should spend up to 5-10 minutes on this exercise.
 > ```
@@ -836,8 +838,8 @@ r'''
 ### Exercise - implement the epsilon greedy policy
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -872,7 +874,7 @@ Other tips:
 # ! TAGS: []
 
 def epsilon_greedy_policy(
-    envs: CartPole,
+    envs: GPUEnv | gym.Env,
     q_network: QNetwork,
     rng: t.Generator,
     obs: Float[Tensor, " num_envs *obs_shape"],
@@ -937,8 +939,7 @@ r'''
 Extremely simple probe environments are a great way to debug your algorithm. Ours live in `chapter2_rl/exercises/gpu_probe.py`, but we've copied one in for your convenience. 
 
 
-```python
-# Don't copy in this code, just for a demonstration
+```python no-copy
 class Probe1(gym.Env):
     """
     Vectorized Probe1: One action, observation of [0.0], one timestep long, +1 reward.
@@ -1005,8 +1006,8 @@ r'''
 ### Exercise - read & understand other probe environments
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 2
+> Importance: 4
 > 
 > You should spend up to 10-20 minutes here.
 > ```
@@ -1030,7 +1031,7 @@ A brief summary of these, along with recommendations of where to go to debug if 
 2. **Tests the agent's ability to differentiate between 2 different observations (and learn their respective values)**. If this fails, it means the agent has issues with handling multiple possible observations.
 3. **Tests the agent's ability to handle time & reward delay**. If this fails, it means the agent has problems with multi-step scenarios of discounting future rewards. You should look at how your agent step function works.
 4. **Tests the agent's ability to learn from actions leading to different rewards**. If this fails, it means the agent has failed to change its policy for different rewards, and you should look closer at how your agent is updating its policy based on the rewards it receives & the loss function.
-5. **Tests the agent's ability to map observations to actions**. If this fails, you should look at the code which handles multiple timesteps, as well as the code that handles the agent's map from observations to actions.
+5. **Tests the agent's ability to map observations to actions**. If this fails, you should look at the code that handles the agent's map from observations to actions.
 
 </details>
 '''
@@ -1095,11 +1096,11 @@ The exact breakdown of training is as follows:
 
 It's important to keep these two kinds of steps distinct: with our default arguments, we take 300k environment steps but only ~18k optimization steps.
 
-This is shown in the diagram below (the actual numbers aren't representative of the values in our dataclass, they're just to make sure the diagram is understandable - obviously the scale is very different in our actual training).
+This is shown in the diagram below (the actual numbers aren't representative of the values in our dataclass, they're just to make sure the diagram is understandable - obviously the scale is very different in our actual training; its `steps_per_train` and `train_frequency` are our `steps_per_update`, with `num_envs=1`).
 
 <img src="https://raw.githubusercontent.com/ARENA-education/ARENA_img/main/misc/dqn-breakdown.png" width="1200">
 
-For example, in the code below we change `total_timesteps`, and this also changes the total number of optimization steps, `total_training_steps` (which is computed in the `__post_init__` method of our dataclass, as a function of `total_timesteps`).
+Changing `total_timesteps` also changes the total number of optimization steps, `total_training_steps` (which is computed in the `__post_init__` method of our dataclass, as a function of `total_timesteps`).
 '''
 
 # ! CELL TYPE: code
@@ -1168,8 +1169,8 @@ r'''
 ### Exercise - fill in the agent class
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 4
+> Importance: 4
 > 
 > You should spend up to 25-45 minutes on this exercise.
 > ```
@@ -1197,7 +1198,7 @@ class DQNAgent:
 
     def __init__(
         self,
-        envs: CartPole,
+        envs: GPUEnv | gym.Env,
         buffer: ReplayBuffer,
         q_network: QNetwork,
         start_e: float,
@@ -1292,7 +1293,7 @@ As an example of how logged variables can be misleading and hard to interpret, c
 Some useful variables to log during DQN training are:
 
 - TD loss, i.e. the actual loss you're backpropagating through. This usually drops quickly at first (as the Q-network fits the random-policy data), but after that it needn't keep falling: as explained above it can rise again as the agent improves and reaches new states, and temporary spikes aren't necessarily a bad thing
-- SPS (steps per second), i.e. the total number of agent steps divided by the total time. This helps us debug when the environment steps are a bottleneck (won't be the case in a simple environment like this one, but might matter more when we move to more complex environments)
+- SPS (steps per second), i.e. environment steps per second since the last log. This helps us debug when the environment steps are a bottleneck (won't be the case in a simple environment like this one, but might matter more when we move to more complex environments)
 - Q-values, i.e. the predicted Q-values from the Q-network. Can you guess how these should behave?
 
 <details>
@@ -1315,8 +1316,8 @@ r'''
 ### Exercise - write DQN training loop
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵🔵🔵🔵
+> Difficulty: 5
+> Importance: 5
 > 
 > You should spend up to 30-60 minutes on this exercise.
 > ```
@@ -1712,10 +1713,12 @@ def test_probe(probe_idx: int):
     expected_value = t.tensor(expected_value_for_probes[probe_idx - 1]).to(device)
     tests.test_probe_values(probe_idx, value, expected_value, atol)
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-if MAIN:
-    for probe_idx in range(1, 6):
-        test_probe(probe_idx)
+for probe_idx in range(1, 6):
+    test_probe(probe_idx)
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -1879,7 +1882,7 @@ if RUN_ACTION_GAP_DEMO:
 # ! TAGS: []
 
 r'''
-<div style="text-align: left"><embed src="https://arena-education.github.io/ARENA_img/misc/media-22/2208.html" width="820" height="470"></div>
+<div style="text-align: left"><embed src="https://arena-education.github.io/ARENA_img/misc/media-22/2208.html" width="820" height="1120"></div>
 '''
 
 # ! CELL TYPE: markdown

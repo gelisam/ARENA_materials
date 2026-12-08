@@ -821,8 +821,8 @@ r'''
 ### Exercise - calculate probe cosine similarities
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -1238,8 +1238,8 @@ r'''
 ### Exercise - define your probe directions
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 2
+> Importance: 4
 > 
 > You should spend up to 5-10 minutes on this exercise.
 > 
@@ -1402,8 +1402,8 @@ r'''
 ### Exercise - define the `apply_scale` function
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -1676,8 +1676,8 @@ r'''
 ### Exercise - compute attn and mlp contributions
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > This is an important exercise to be able to do - logit attribution is one of the most important tools in the interpretability toolbox.
@@ -1835,8 +1835,8 @@ r'''
 ### Exercise - repeat this for the "blank" probe
 
 > ```yaml
-> Difficulty: 🔴⚪⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 1
+> Importance: 3
 > 
 > You should spend ~5-10 minutes on this exercise - it's just repeating previous code.
 > ```
@@ -1962,8 +1962,8 @@ r'''
 ### Exercise - calculate neuron input weights
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You shouldn't spend more than 10-25 minutes on this exercise.
 > ```
@@ -2142,8 +2142,8 @@ r'''
 ### Exercise - test your hypothesis (output behaviour)
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -2289,7 +2289,7 @@ layer = 3
 top_neurons = focus_cache["post", layer][:, 3:-3].std(dim=[0, 1]).argsort(descending=True)[:10]
 
 utils.plot_board_values(
-    t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons]),
+    t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons.tolist()]),
     title=f"Cosine sim of output weights and the 'blank color' probe for top layer {layer} neurons (by std dev)",
     board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
     width=1600,
@@ -2300,7 +2300,7 @@ utils.plot_board_values(
 )
 
 utils.plot_board_values(
-    t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons]),
+    t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons.tolist()]),
     title=f"Cosine sim of output weights and the 'my color' probe for top layer {layer} neurons (by std dev)",
     board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
     width=1600,
@@ -2357,7 +2357,7 @@ layer = 4
 top_neurons = focus_cache["post", layer][:, 3:-3].std(dim=[0, 1]).argsort(descending=True)[:10]
 
 utils.plot_board_values(
-    t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons]),
+    t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons.tolist()]),
     title=f"Cosine sim of output weights and the 'blank color' probe for top layer {layer} neurons (by std dev)",
     board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
     width=1600,
@@ -2368,7 +2368,7 @@ utils.plot_board_values(
 )
 
 utils.plot_board_values(
-    t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons]),
+    t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons.tolist()]),
     title=f"Cosine sim of output weights and the 'my color' probe for top layer {layer} neurons (by std dev)",
     board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
     width=1600,
@@ -2418,7 +2418,7 @@ We'll test this out, using the same method of plotting the direct logit attribut
 
 layer = 4
 top_neurons = focus_cache["post", layer][:, 3:-3].std(dim=[0, 1]).argsort(descending=True)[:10]
-w_out = t.stack([get_w_out(model, layer, neuron, normalize=True) for neuron in top_neurons])
+w_out = t.stack([get_w_out(model, layer, neuron, normalize=True) for neuron in top_neurons.tolist()])
 
 # Get neuron output weights' cos sim with unembedding
 W_U_normalized = model.W_U[:, 1:] / model.W_U[:, 1:].norm(dim=0, keepdim=True)  # normalize, slice off logits for "pass"
@@ -2620,8 +2620,8 @@ r'''
 ### Exercise - create a patching metric
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 2
+> Importance: 4
 > 
 > You shouldn't spend more than 10-15 minutes on this exercise.
 > ```
@@ -2686,8 +2686,8 @@ r'''
 ### Exercise - write a patching function
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 4
+> Importance: 4
 > 
 > This exercise is very important; getting it right shows you understand activation patching.
 > ```
@@ -2734,7 +2734,7 @@ def patch_final_move_output(
 
 def get_act_patch_attn_mlp_out(
     model: HookedTransformer,
-    corrupted_input: Float[Tensor, "batch pos"],
+    corrupted_input: Int[Tensor, "*batch pos"],
     clean_cache: ActivationCache,
     patching_metric: Callable[[Float[Tensor, "batch seq d_vocab"]], Float[Tensor, ""]],
 ) -> Float[Tensor, "2 n_layers"]:
@@ -2913,8 +2913,8 @@ r'''
 ### Exercise - compare the unembeds for C0 and D1
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > 
 > You should spend up to 5-10 minutes on this exercise.
 > ```
@@ -2932,10 +2932,10 @@ Recall, you can use the `utils.label_to_id` helper function to convert a label l
 # # YOUR CODE HERE - calculate cosine sim between unembeddings
 # END EXERCISE
 # SOLUTION
-c0_U = model.W_U[:, utils.label_to_id("C0")].detach()
+c0_U = model.W_U[:, utils.label_to_id("C0")].detach().clone()
 c0_U /= c0_U.norm()
 
-d1_U = model.W_U[:, utils.label_to_id("D1")].detach()
+d1_U = model.W_U[:, utils.label_to_id("D1")].detach().clone()
 d1_U /= d1_U.norm()
 
 print(f"Cosine sim of C0 and D1 unembeds: {c0_U @ d1_U:.3f}")
@@ -2971,8 +2971,8 @@ r'''
 ### Exercise - compute fraction of variance explained by unembedding subspace
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > This might be a bit harder to understand conceptually, without a linear algebra background.
@@ -3064,8 +3064,8 @@ r'''
 ### Exercise - figure out what's going on with one of these games
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 10-25 minutes on this exercise.
 > This is a very valuable exercise for testing your ability to develop new hypotheses, not just writing code.
@@ -3185,7 +3185,7 @@ utils.plot_board_values(
     height=380,
     width=450,
     # FILTERS: ~
-    # filename=str(section_dir / "15336.html"),
+    # filename=str(section_dir / "15336-v2.html"),
     # END FILTERS
 )
 
@@ -3194,7 +3194,7 @@ utils.plot_board_values(
 # ! TAGS: [html]
 
 r'''
-<div style="text-align: left"><embed src="https://arena-education.github.io/ARENA_img/misc/media-153/15336.html" width="470" height="400"></div>
+<div style="text-align: left"><embed src="https://arena-education.github.io/ARENA_img/misc/media-153/15336-v2.html" width="470" height="400"></div>
 '''
 
 # ! CELL TYPE: markdown
@@ -3205,8 +3205,8 @@ r'''
 ### Exercise - investigate more neurons
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 15-30 minutes on this exercise.
 > This exercise involves applying the same techniques you used above to other neurons, in a batched way.
@@ -3253,7 +3253,7 @@ top_neurons = focus_cache["post", layer].std(dim=[0, 1]).argsort(descending=True
 board_states = []
 output_weights_in_logit_basis = []
 
-for neuron in top_neurons:
+for neuron in top_neurons.tolist():
     # Get output weights in logit basis
     w_out = get_w_out(model, layer, neuron, normalize=False)
     state = t.zeros(8, 8, device=device)
@@ -3402,8 +3402,8 @@ r'''
 ### Exercise - investigate this spectrum plot
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 5
+> Importance: 4
 > 
 > This is a very open-ended exercise, with no time estimates. You can come back to this at the end if you like.
 > ```
@@ -3419,8 +3419,8 @@ r'''
 ### Exercise - make more spectrum plots
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 4
+> Importance: 4
 > 
 > This is a very open-ended exercise, with no time estimates. You can come back to this at the end if you like.
 > ```
@@ -3560,8 +3560,8 @@ r'''
 ### Exercise - fill in the missing code below
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 30-40 minutes on this exercise.
 > There are several steps to this exercise, so after trying for some time you're recommended to look at the solution.
@@ -3598,7 +3598,7 @@ We recommend you set `use_wandb=False` while working on this code, until you're 
 def get_board_states(games_square: Int[Tensor, "n_games n_moves"]) -> Int[Tensor, "n_games n_moves rows cols"]:
     """
     Same `states` as `get_board_states_and_legal_moves` returns (0 = empty, 1 = black, -1 = white), but
-    ~25x faster: it skips the legal moves (most of that function's runtime) and fills a numpy array rather
+    ~10x faster: it skips the legal moves (most of that function's runtime) and fills a numpy array rather
     than writing into a torch tensor one move at a time. This makes it fast enough to precompute the
     states of every training game once (~5 seconds for 10k games).
     """
@@ -3718,15 +3718,15 @@ class LinearProbeTrainer:
         if self.args.use_wandb:
             wandb.finish()
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-# HIDE
-if MAIN:
-    t.set_grad_enabled(True)
+t.set_grad_enabled(True)
 
-    args = ProbeTrainingArgs()
-    trainer = LinearProbeTrainer(model, args)
-    trainer.train()
-# END HIDE
+args = ProbeTrainingArgs()
+trainer = LinearProbeTrainer(model, args)
+trainer.train()
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -3783,8 +3783,8 @@ r'''
 ### Exercise - train all 3 modes at once (bonus)
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵⚪⚪⚪⚪
+> Difficulty: 4
+> Importance: 1
 > 
 > You should spend up to 20-40 minutes on this exercise.
 > ```
@@ -3920,15 +3920,15 @@ class LinearMultiProbeTrainer(LinearProbeTrainer):
 
         return loss
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: [main]
 
-# HIDE
-if MAIN:
-    t.set_grad_enabled(True)
+t.set_grad_enabled(True)
 
-    args = MultiProbeTrainingArgs(epochs=5)
-    trainer = LinearMultiProbeTrainer(model, args)
-    trainer.train()
-# END HIDE
+args = MultiProbeTrainingArgs(epochs=5)
+trainer = LinearMultiProbeTrainer(model, args)
+trainer.train()
 
 # ! CELL TYPE: code
 # ! FILTERS: []

@@ -292,14 +292,14 @@ def test_agent(DQNAgent):
     obs_rows = buffer.obs.cpu()
     next_obs_rows = buffer.next_obs.cpu()
     terminated_rows = buffer.terminated.cpu()
-    THRESHOLD_ANGLE = 0.2095
+    THRESHOLD_ANGLE = envs.theta_threshold_radians  # 12 degrees
     THRESHOLD_X = 2.4
 
     def describe(row):
         return f"x={row[0]:.4f}, angle={row[2]:.4f}"
 
     def in_bounds(row):
-        return abs(row[0]) < THRESHOLD_X and abs(row[2]) < THRESHOLD_ANGLE
+        return abs(row[0]) <= THRESHOLD_X and abs(row[2]) <= THRESHOLD_ANGLE  # exactly: the env has not terminated
 
     for i, (obs, next_obs, terminated) in enumerate(zip(obs_rows, next_obs_rows, terminated_rows)):
         # Check whether you've accidentally used 'obs = next_obs' (this is never correct)
@@ -715,7 +715,7 @@ _PROBE_HINTS = {
     "out Q(s, a) for the action actually taken, and how your agent updates based on the rewards.",
     5: "Probe 5 tests mapping observations to actions: reward is +1 if the action equals the observation (0 or 1), "
     "else -1. If this fails, "
-    "check the code that handles multiple timesteps and the map from observations to actions.",
+    "check the code that handles the map from observations to actions.",
 }
 
 

@@ -791,7 +791,7 @@ if MAIN:
     top_neurons = focus_cache["post", layer][:, 3:-3].std(dim=[0, 1]).argsort(descending=True)[:10]
     
     utils.plot_board_values(
-        t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons]),
+        t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons.tolist()]),
         title=f"Cosine sim of output weights and the 'blank color' probe for top layer {layer} neurons (by std dev)",
         board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
         width=1600,
@@ -799,7 +799,7 @@ if MAIN:
     )
     
     utils.plot_board_values(
-        t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons]),
+        t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons.tolist()]),
         title=f"Cosine sim of output weights and the 'my color' probe for top layer {layer} neurons (by std dev)",
         board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
         width=1600,
@@ -813,7 +813,7 @@ if MAIN:
     top_neurons = focus_cache["post", layer][:, 3:-3].std(dim=[0, 1]).argsort(descending=True)[:10]
     
     utils.plot_board_values(
-        t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons]),
+        t.stack([calculate_neuron_output_weights(model, blank_probe_normalised, layer, n) for n in top_neurons.tolist()]),
         title=f"Cosine sim of output weights and the 'blank color' probe for top layer {layer} neurons (by std dev)",
         board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
         width=1600,
@@ -821,7 +821,7 @@ if MAIN:
     )
     
     utils.plot_board_values(
-        t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons]),
+        t.stack([calculate_neuron_output_weights(model, my_probe_normalised, layer, n) for n in top_neurons.tolist()]),
         title=f"Cosine sim of output weights and the 'my color' probe for top layer {layer} neurons (by std dev)",
         board_titles=[f"L{layer}N{n.item()}" for n in top_neurons],
         width=1600,
@@ -833,7 +833,7 @@ if MAIN:
 if MAIN:
     layer = 4
     top_neurons = focus_cache["post", layer][:, 3:-3].std(dim=[0, 1]).argsort(descending=True)[:10]
-    w_out = t.stack([get_w_out(model, layer, neuron, normalize=True) for neuron in top_neurons])
+    w_out = t.stack([get_w_out(model, layer, neuron, normalize=True) for neuron in top_neurons.tolist()])
     
     # Get neuron output weights' cos sim with unembedding
     W_U_normalized = model.W_U[:, 1:] / model.W_U[:, 1:].norm(dim=0, keepdim=True)  # normalize, slice off logits for "pass"
@@ -934,7 +934,7 @@ def patch_final_move_output(
 
 def get_act_patch_attn_mlp_out(
     model: HookedTransformer,
-    corrupted_input: Float[Tensor, "batch pos"],
+    corrupted_input: Int[Tensor, "*batch pos"],
     clean_cache: ActivationCache,
     patching_metric: Callable[[Float[Tensor, "batch seq d_vocab"]], Float[Tensor, ""]],
 ) -> Float[Tensor, "2 n_layers"]:
@@ -992,10 +992,10 @@ if MAIN:
 # %%
 
 if MAIN:
-    c0_U = model.W_U[:, utils.label_to_id("C0")].detach()
+    c0_U = model.W_U[:, utils.label_to_id("C0")].detach().clone()
     c0_U /= c0_U.norm()
     
-    d1_U = model.W_U[:, utils.label_to_id("D1")].detach()
+    d1_U = model.W_U[:, utils.label_to_id("D1")].detach().clone()
     d1_U /= d1_U.norm()
     
     print(f"Cosine sim of C0 and D1 unembeds: {c0_U @ d1_U:.3f}")
@@ -1074,7 +1074,7 @@ if MAIN:
     board_states = []
     output_weights_in_logit_basis = []
     
-    for neuron in top_neurons:
+    for neuron in top_neurons.tolist():
         # Get output weights in logit basis
         w_out = get_w_out(model, layer, neuron, normalize=False)
         state = t.zeros(8, 8, device=device)
@@ -1196,7 +1196,7 @@ class ProbeTrainingArgs:
 def get_board_states(games_square: Int[Tensor, "n_games n_moves"]) -> Int[Tensor, "n_games n_moves rows cols"]:
     """
     Same `states` as `get_board_states_and_legal_moves` returns (0 = empty, 1 = black, -1 = white), but
-    ~25x faster: it skips the legal moves (most of that function's runtime) and fills a numpy array rather
+    ~10x faster: it skips the legal moves (most of that function's runtime) and fills a numpy array rather
     than writing into a torch tensor one move at a time. This makes it fast enough to precompute the
     states of every training game once (~5 seconds for 10k games).
     """
@@ -1311,10 +1311,11 @@ class LinearProbeTrainer:
         if self.args.use_wandb:
             wandb.finish()
 
+# %%
 
 if MAIN:
     t.set_grad_enabled(True)
-
+    
     args = ProbeTrainingArgs()
     trainer = LinearProbeTrainer(model, args)
     trainer.train()
@@ -1439,10 +1440,11 @@ class LinearMultiProbeTrainer(LinearProbeTrainer):
 
         return loss
 
+# %%
 
 if MAIN:
     t.set_grad_enabled(True)
-
+    
     args = MultiProbeTrainingArgs(epochs=5)
     trainer = LinearMultiProbeTrainer(model, args)
     trainer.train()

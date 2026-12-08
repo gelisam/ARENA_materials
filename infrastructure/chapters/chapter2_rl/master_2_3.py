@@ -54,6 +54,8 @@ A lot of the setup as we go through these exercises will be similar to what we d
 For a lecture on the material today, which provides some high-level understanding before you dive into the material, watch the video below:
 
 <iframe width="540" height="304" src="https://www.youtube.com/embed/NyV1eb0vWLA" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+
+[https://www.youtube.com/watch?v=NyV1eb0vWLA](https://www.youtube.com/watch?v=NyV1eb0vWLA)
 '''
 
 # ! CELL TYPE: markdown
@@ -236,6 +238,7 @@ from torch import Tensor
 from torch.distributions.categorical import Categorical
 from torch.optim.optimizer import Optimizer
 from tqdm.auto import tqdm
+from types import SimpleNamespace
 
 warnings.filterwarnings("ignore")
 
@@ -243,7 +246,7 @@ import part3_ppo.tests as tests
 from part1_intro_to_rl.utils import set_global_seeds
 from part3_ppo.utils import ENV_DICT, BatchedEnvs, EnvType, arg_help
 from plotly_utils import plot_cartpole_obs_and_dones
-from rl_utils import AtariEnvs, BraxEnvs, LiveVideo, log_grid_video, log_video_html, record_grid_video, record_brax_video
+from rl_utils import AtariEnvs, MujocoEnvs, LiveVideo, log_grid_video, log_video_html, record_grid_video, record_mujoco_video
 from gpu_env import CartPole, CartDoublePendulum, MountainCar, Pendulum, angle_normalize, get_episode_data_from_infos
 
 Arr = np.ndarray
@@ -609,7 +612,7 @@ As a reminder, we'll be continually referring back to [The 37 Implementation Det
 r'''
 ## PPO Arguments
 
-Just like for DQN, we've provided you with a dataclass containing arguments for your `train_ppo` function. We've also given you a function from `utils` to display all these arguments (including which ones you've changed). Lots of these are the same as for the DQN dataclass.
+Just like for DQN, we've provided you with a dataclass containing arguments for your `PPOTrainer` class. We've also given you a function from `utils` to display all these arguments (including which ones you've changed). Lots of these are the same as for the DQN dataclass.
 
 Don't worry if these don't all make sense right now, they will by the end.
 '''
@@ -636,8 +639,9 @@ class PPOArgs:
     wandb_entity: str | None = None
 
     # Duration of training. One phase = a rollout of num_envs * num_steps_per_rollout env steps, then
-    # num_minibatches * batches_per_learning_phase gradient steps on it. CartPole is solved after ~15-20 phases
-    # (a few seconds; the full 100 phases take ~11 s on a GPU); more parallel envs make each phase's batch bigger but don't help here.
+    # num_minibatches * batches_per_learning_phase gradient steps on it. Plain CartPole reaches the maximum return
+    # (500) within 50 phases (~7 s on a CPU); the shaped variants later in this section need the full 100. More
+    # parallel envs make each phase's batch bigger but don't help here.
     total_phases: int = 100
     num_envs: int = 64
     num_steps_per_rollout: int = 64
@@ -736,8 +740,8 @@ r'''
 ### Exercise - implement `get_actor_and_critic`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -754,7 +758,7 @@ We've given you a "high level function" `get_actor_and_critic` which calls one o
 # ! FILTERS: []
 # ! TAGS: []
 
-def layer_init(layer: nn.Linear, std=np.sqrt(2), bias_const=0.0):
+def layer_init(layer: nn.Linear | nn.Conv2d, std=np.sqrt(2), bias_const=0.0):
     t.nn.init.orthogonal_(layer.weight, std)
     t.nn.init.constant_(layer.bias, bias_const)
     return layer
@@ -820,8 +824,10 @@ def get_actor_and_critic_classic(obs_dim: int, num_actions: int):
     # END SOLUTION
 
 
+# HIDE
 if MAIN:
     tests.test_get_actor_and_critic(get_actor_and_critic, mode="classic-control")
+# END HIDE
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -919,8 +925,8 @@ r'''
 ### Exercise - implement `compute_advantages`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 20-30 minutes on this exercise.
 > ```
@@ -1002,7 +1008,7 @@ Our replay memory has some similarities to the replay buffer from the DQN sectio
 
 ### Sampling method
 
-In the DQN section, we continually updated our buffer and sliced off old data, and each time we called `sample` we'd take a randomly ordered subset of that data (with replacement).
+In the DQN section, we continually added to our buffer, overwriting the oldest data, and each time we called `sample` we'd take a randomly ordered subset of that data (with replacement).
 
 With PPO, we alternate between rollout and learning phases. In rollout, we fill our replay memory entirely. In learning, we call `get_minibatches` to return the entire contents of the replay memory, but randomly shuffled and sorted into minibatches. In this way, we update on every experience, not just random samples. In fact, we'll update on each experience more than once, since we'll repeat the process of (generate minibatches, update on all of them) `batches_per_learning_phase` times during each learning phase.
 
@@ -1029,8 +1035,8 @@ r'''
 ### Exercise - implement `get_minibatch_indices`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -1078,7 +1084,7 @@ r'''
 
 Next, we've given you the `ReplayMemory` class. This follows a very similar structure to the DQN equivalent `ReplayBuffer`, with a bit of added complexity. We'll highlight the key differences below:
 
-- There's no `[-self.buffer_size:]` slicing like there was in the DQN buffer. That's because rather than continually adding to our buffer and removing the oldest data, we'll iterate through a process of (fill entire memory, generate a bunch of minibatches from that memory and train on them, empty the memory, repeat).
+- There's no circular overwriting like there was in the DQN buffer. That's because rather than continually adding to our buffer and removing the oldest data, we'll iterate through a process of (fill entire memory, generate a bunch of minibatches from that memory and train on them, empty the memory, repeat).
 - The `get_minibatches` method computes the advantages and returns. This isn't really in line with the SoC (separation of concerns) principle, but this is the easiest place to compute them because we can't do it after we sample the minibatches.
 - A single learning phase involves creating `num_minibatches = batch_size // minibatch_size` minibatches and training on each of them, and then repeating this process `batches_per_learning_phase` times. So the total number of minibatches per learning phase is `batches_per_learning_phase * num_minibatches`.
 
@@ -1156,12 +1162,12 @@ class ReplayMemory:
 
     def add(
         self,
-        obs: Float[Arr, " num_envs *obs_shape"],
-        actions: Int[Arr, " num_envs *action_shape"],
-        logprobs: Float[Arr, " num_envs"],
-        values: Float[Arr, " num_envs"],
-        rewards: Float[Arr, " num_envs"],
-        terminated: Bool[Arr, " num_envs"],
+        obs: Float[Tensor, " num_envs *obs_shape"],
+        actions: Int[Tensor, " num_envs *action_shape"],
+        logprobs: Float[Tensor, " num_envs"],
+        values: Float[Tensor, " num_envs"],
+        rewards: Float[Tensor, " num_envs"],
+        terminated: Bool[Tensor, " num_envs"],
     ) -> None:
         """Add a batch of transitions to the replay memory. All inputs are GPU tensors and stay on
         the GPU (we just append the references; they're stacked at sampling time)."""
@@ -1283,7 +1289,8 @@ plot_cartpole_obs_and_dones(
     # END FILTERS
 )
 
-next_value = next_done = t.zeros(envs.num_envs).to(device)  # dummy values, just so we can see demo of plot
+next_value = t.zeros(envs.num_envs, device=device)  # dummy values, just so we can see demo of plot
+next_done = t.zeros(envs.num_envs, dtype=t.bool, device=device)
 minibatches = memory.get_minibatches(next_value, next_done, gamma=0.99, gae_lambda=0.95)
 
 plot_cartpole_obs_and_dones(
@@ -1326,8 +1333,8 @@ r'''
 ### Exercise - implement `PPOAgent`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 4
+> Importance: 4
 > 
 > You should spend up to 20-40 minutes on this exercise.
 > ```
@@ -1367,7 +1374,7 @@ class PPOAgent:
         self.next_obs = t.as_tensor(envs.reset()[0], dtype=t.float)  # need starting obs (already on the env's device)
         self.next_terminated = t.zeros(envs.num_envs, device=self.next_obs.device, dtype=t.bool)  # need starting termination=False
 
-    def play_step(self) -> list[dict]:
+    def play_step(self) -> dict:
         """
         Carries out a single interaction step between the agent and the environment, and adds
         results to the replay memory.
@@ -1503,8 +1510,8 @@ r'''
 ### Exercise - write `calc_clipped_surrogate_objective`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 10-25 minutes on this exercise.
 > ```
@@ -1515,7 +1522,7 @@ A few things to note:
 
 - You should pay attention to the normalization instructions in [detail #7](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/#:~:text=Normalization%20of%20Advantages) when implementing this loss function. Before using the advantages, normalize them within the minibatch to have zero mean and unit standard deviation, i.e. `(mb_advantages - mb_advantages.mean()) / (mb_advantages.std() + eps)`, using PyTorch's default `.std()` (the unbiased estimate, which is what the tests check against). They add a value of `eps = 1e-8` to the denominator to avoid division by zero, you should also do this.
 - You can use the `dist.log_prob` method to get the log probabilities that correspond to the actions in `mb_action`.
-    - If you're wondering why we're using a `Categorical` type rather than just using `log_prob` directly, it's because we'll be using them to sample actions later on in our `train_ppo` function. Also, categoricals have a useful method for returning the entropy of a distribution (which will be useful for the entropy term in the loss function).
+    - If you're wondering why we're using a `Categorical` type rather than just using `log_prob` directly, it's because we also use them to sample actions (in `PPOAgent.play_step`). Also, categoricals have a useful method for returning the entropy of a distribution (which will be useful for the entropy term in the loss function).
 - Our `mb_action` has shape `(minibatch_size, *action_shape)`, but in most of the environments we're dealing with (CartPole, and later the Breakout Atari env) the action shape is an empty tuple, which is why we have the assert statement at the start of this function.
 - The clip formula can be a bit finicky (i.e. when you take signs and max/mins), we recommend breaking the computation onto a few separate lines rather than doing it all in one go!
 '''
@@ -1565,8 +1572,10 @@ def calc_clipped_surrogate_objective(
     # END SOLUTION
 
 
+# HIDE
 if MAIN:
     tests.test_calc_clipped_surrogate_objective(calc_clipped_surrogate_objective)
+# END HIDE
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -1582,7 +1591,7 @@ The value function loss lets us improve the parameters of our critic. Today we'r
 
 The observed returns are an estimate of the value $V(s_t)$ of the current policy (the critic's prediction plus the GAE advantage estimate), so the squared difference between these two is a TD-style error. It's analogous to the TD error we used during SARSA - the purpose is to bring $V_\phi(s_t)$ closer in line with the actual value estimated with the benefit of seeing more future actions. Remember that because we're using GAE, the observed returns $V_t^\text{target}$ don't just take into account the next action, but many future actions in the trajectory.
 
-*Note - the PPO paper did a more complicated thing with clipping, but we're going to deviate from the paper and NOT clip, since [detail #9](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/#:~:text=Value%20Function%20Loss%20Clipping) gives evidence that it isn't beneficial.*
+*Note - the original PPO implementation (not the paper) also clips this loss, but we will NOT clip, since [detail #9](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/#:~:text=Value%20Function%20Loss%20Clipping) gives evidence that it isn't beneficial.*
 '''
 
 # ! CELL TYPE: markdown
@@ -1593,8 +1602,8 @@ r'''
 ### Exercise - write `calc_value_function_loss`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 5-10 minutes on this exercise.
 > ```
@@ -1675,8 +1684,8 @@ r'''
 ### Exercise - write `calc_entropy_bonus`
 
 > ```yaml
-> Difficulty: 🔴⚪⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 1
+> Importance: 3
 > 
 > You should spend up to ~10 minutes on this exercise.
 > ```
@@ -1726,8 +1735,8 @@ r'''
 ### Exercise - implement `PPOScheduler`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -1822,8 +1831,8 @@ r'''
 ### Exercise - complete the `PPOTrainer` class
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵🔵🔵🔵
+> Difficulty: 5
+> Importance: 5
 > 
 > You should spend up to 30-60 minutes on this exercise (including logging).
 > It will be the hardest exercise today.
@@ -1838,7 +1847,7 @@ You should fill in the following methods. Ignoring logging, they should do the f
     - Sample from the replay memory using `agent.get_minibatches` (which returns a list of minibatches), this automatically resets the memory
     - Iterate over these minibatches, and for each minibatch you should backprop wrt the objective function computed from the `compute_ppo_objective` method
     - Note that after each `backward()` call, you should also **clip the gradients** in accordance with [detail #11](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/#:~:text=Global%20Gradient%20Clipping%20)
-        - You can use `nn.utils.clip_grad_norm_(parameters, max_grad_norm)` for this - see [documentation page](https://pytorch.org/docs/stable/generated/torch.nn.utils.clip_grad_norm_.html). The `args` dataclass contains the max norm for clipping gradients
+        - You can use `nn.utils.clip_grad_norm_(parameters, max_grad_norm)` for this - see [documentation page](https://pytorch.org/docs/stable/generated/torch.nn.utils.clip_grad_norm_.html). The `args` dataclass contains the max norm for clipping gradients. Pass each parameter once (as `make_optimizer` does): a shared Atari trunk would otherwise be counted and scaled twice
     - Also remember to step the optimizer _and_ scheduler at the end of the method
         - The optimizer should be stepped once per minibatch, but the scheduler should just be stepped **once per learning phase** (in classic ML, we generally step schedulers once per epoch)
 - `compute_ppo_objective`
@@ -1869,8 +1878,8 @@ class PPOTrainer:
         self.run_name = f"{args.env_id}__{args.wandb_project_name}__seed{args.seed}__{time.strftime('%Y%m%d-%H%M%S')}"
         # Accelerated vectorised env, chosen by mode. All three expose the same gym-style
         # reset()/step() returning GPU tensors, so PPO never leaves the GPU:
-        #   classic-control -> GPU CartPole;  atari -> EnvPool (C++ emulators);  mujoco -> Brax (GPU physics).
-        # (AtariEnvs / BraxEnvs are defined in the Atari / MuJoCo bonus sections.)
+        #   classic-control -> GPU CartPole;  atari -> EnvPool (C++ emulators);  mujoco -> EnvPool (C++ MuJoCo).
+        # (AtariEnvs / MujocoEnvs are defined in the Atari / MuJoCo bonus sections.)
         self.envs = ENV_DICT[args.mode](args.env_id, args.num_envs, seed=args.seed, device=args.device)
 
         # Define some basic variables from our environment
@@ -1919,9 +1928,9 @@ class PPOTrainer:
         data = None
         t0 = time.time()
 
-        # An inner progress bar under train()'s outer one. leave=False removes it when the phase ends,
-        # and delay=0.5 only shows it for slow phases (e.g. Atari), so fast CartPole phases don't flicker.
-        for step in tqdm(range(self.args.num_steps_per_rollout), desc="rollout", leave=False, delay=0.5):
+        # No inner progress bar here: train() has the only bar. Nested leave=False bars aren't reliably
+        # removed in notebooks (esp. with a live video slot above them) and pile up under the video.
+        for step in range(self.args.num_steps_per_rollout):
             # Play a step, returning the infos dict (containing information for each environment)
             infos = self.agent.play_step()
 
@@ -1954,11 +1963,11 @@ class PPOTrainer:
         # END EXERCISE
         # SOLUTION
         minibatches = self.agent.get_minibatches(self.args.gamma, self.args.gae_lambda)
-        for minibatch in tqdm(minibatches, desc="learning", leave=False, delay=0.5):  # inner bar, as in rollout_phase
+        for minibatch in minibatches:
             objective_fn = self.compute_ppo_objective(minibatch)
             objective_fn.backward()
             nn.utils.clip_grad_norm_(
-                list(self.actor.parameters()) + list(self.critic.parameters()),
+                nn.ModuleList([self.actor, self.critic]).parameters(),  # each parameter once (Atari shares a trunk)
                 self.args.max_grad_norm,
             )
             self.optimizer.step()
@@ -2020,11 +2029,12 @@ class PPOTrainer:
         grid video (drawn with the env's own `draw` method) via the shared `rl_utils.log_grid_video`:
         logged to wandb if `use_wandb`, and displayed inline (into `self.video_slot`, replacing the
         previous video) if `live_viz`. This is what `video_log_freq` does. It reuses the rollout we
-        just collected, so it costs no extra env steps. MuJoCo observations can't be drawn, so there
-        `BraxEnvs` instead renders the poses it recorded during the last ~300 steps for its first 4
-        envs (also free) with the real `mujoco.Renderer`, as a 2x2 grid (~2 s on CPU; see
-        `BraxEnvs.render_recent_grid_html`)."""
-        if self.args.mode == "mujoco":
+        just collected, so it costs no extra env steps. Envs that record their own videos instead show
+        what a person would see, also from their last few hundred steps (so also free): `MujocoEnvs`
+        renders the poses it recorded with the real `mujoco.Renderer` (MuJoCo observations can't be
+        drawn), and `JaxAtariEnvs` the full-colour Atari screens, each as a 2x2 grid (see their
+        `render_recent_grid_html` methods)."""
+        if callable(getattr(self.envs, "render_recent_grid_html", None)):
             try:
                 video = self.envs.render_recent_grid_html()
                 log_video_html(video, step=self.agent.step, live=self.args.live_viz, slot=self.video_slot, caption=caption)
@@ -2032,6 +2042,21 @@ class PPOTrainer:
                 print(f"[video log skipped: {e}]")
             return
         if not callable(getattr(self.envs, "draw", None)):
+            return
+        if self.args.mode == "atari":
+            # (EnvPool Atari, i.e. no JaxAtariEnvs.) The rollout in memory is only num_steps_per_rollout frames from the
+            # middle of ongoing games, so instead play the current policy (sampling, as in training) on a small
+            # separate env, from a fresh reset.
+            try:
+                if getattr(self, "eval_envs", None) is None:
+                    self.eval_envs = ENV_DICT["atari"](self.args.env_id, 4, seed=self.args.seed + 1, device=self.args.device)
+                video = record_grid_video(
+                    SimpleNamespace(envs=self.eval_envs, agent=self.agent), "atari", steps=300, deterministic=False,
+                    rows=2, cols=2, fps=20, progress=False,
+                )
+                log_video_html(video, step=self.agent.step, live=self.args.live_viz, slot=self.video_slot, caption=caption)
+            except Exception as e:  # never let visualization break training
+                print(f"[video log skipped: {e}]")
             return
         try:
             obs = t.stack([o[:16] for o in self.memory.obs], dim=1).cpu()           # (16, T, *obs_shape)
@@ -2077,13 +2102,19 @@ class PPOTrainer:
                 self.log_video(phase, caption=caption)
             self.learning_phase()
             pbar.update(self.args.batch_size)
-            # Show episode stats (when available) alongside the latest loss components / KL.
+            # Show compact episode stats (when available) alongside the latest loss components / KL.
             if time.time() - last_logged_time > 0.5:
                 last_logged_time = time.time()
-                pbar.set_postfix(phase=phase, **data, **getattr(self, "last_metrics", {}))
+                short = dict(episode_reward="R", episode_length="len", value_loss="vf", clip_surr="clip",
+                             entropy="ent", approx_kl="kl", mu="mu", sigma="sigma")
+                stats = {**data, **getattr(self, "last_metrics", {})}  # episode_duration (wall-clock) is dropped
+                pbar.set_postfix({short[k]: f"{v:.3g}" for k, v in stats.items() if k in short})
         pbar.close()
 
         self.envs.close()
+        if getattr(self, "eval_envs", None) is not None:
+            self.eval_envs.close()
+            self.eval_envs = None
         if self.args.use_wandb:
             # Remove the watch() forward hooks BEFORE finishing the run: they log to `wandb.run`,
             # which becomes None after finish(), so any later forward pass through the networks
@@ -2111,7 +2142,7 @@ def learning_phase(self) -> None:
         objective_fn = self.compute_ppo_objective(minibatch)
         objective_fn.backward()
         nn.utils.clip_grad_norm_(
-            list(self.actor.parameters()) + list(self.critic.parameters()), self.args.max_grad_norm
+            nn.ModuleList([self.actor, self.critic]).parameters(), self.args.max_grad_norm
         )
         self.optimizer.step()
         self.optimizer.zero_grad()
@@ -2142,8 +2173,7 @@ def rollout_phase(self) -> dict | None:
     data = None
     t0 = time.time()
 
-    # inner progress bar (removed when the phase ends; only shown if the phase takes > 0.5s)
-    for step in tqdm(range(self.args.num_steps_per_rollout), desc="rollout", leave=False, delay=0.5):
+    for step in range(self.args.num_steps_per_rollout):
         # Play a step, returning the infos dict (containing information for each environment)
         infos = self.agent.play_step()
 
@@ -2163,11 +2193,11 @@ def rollout_phase(self) -> dict | None:
 
 def learning_phase(self) -> None:
     minibatches = self.agent.get_minibatches(self.args.gamma, self.args.gae_lambda)
-    for minibatch in tqdm(minibatches, desc="learning", leave=False, delay=0.5):
+    for minibatch in minibatches:
         objective_fn = self.compute_ppo_objective(minibatch)
         objective_fn.backward()
         nn.utils.clip_grad_norm_(
-            list(self.actor.parameters()) + list(self.critic.parameters()), self.args.max_grad_norm
+            nn.ModuleList([self.actor, self.critic]).parameters(), self.args.max_grad_norm
         )
         self.optimizer.step()
         self.optimizer.zero_grad()
@@ -2192,17 +2222,21 @@ def compute_ppo_objective(self, minibatch: ReplayMinibatch) -> Float[Tensor, ""]
         ratio = logratio.exp()
         approx_kl = (ratio - 1 - logratio).mean().item()
         clipfracs = [((ratio - 1.0).abs() > self.args.clip_coef).float().mean().item()]
+    # Stash the latest loss components for the progress bar (and the wandb log)
+    self.last_metrics = dict(
+        value_loss=value_loss.item(),
+        clip_surr=clipped_surrogate_objective.item(),
+        entropy=entropy_bonus.item(),
+        approx_kl=approx_kl,
+    )
     if self.args.use_wandb:
         wandb.log(
             dict(
                 total_steps=self.agent.step,
                 values=values.mean().item(),
                 lr=self.scheduler.optimizer.param_groups[0]["lr"],
-                value_loss=value_loss.item(),
-                clipped_surrogate_objective=clipped_surrogate_objective.item(),
-                entropy=entropy_bonus.item(),
-                approx_kl=approx_kl,
                 clipfrac=np.mean(clipfracs),
+                **self.last_metrics,
             ),
             step=self.agent.step,
         )
@@ -2322,7 +2356,9 @@ the number of threads were not capped.
 # ! FILTERS: []
 # ! TAGS: [main]
 
-args = PPOArgs(use_wandb=False, video_log_freq=50)
+# CPU even if you have a GPU: this network is tiny, so on a GPU each update is dominated by the overhead of
+# launching its many small operations. Measured with 2 / 4 CPU cores: ~12 s for 100 phases on CPU vs ~22 s on GPU.
+args = PPOArgs(use_wandb=False, video_log_freq=25, total_phases=50, device="cpu")
 trainer = PPOTrainer(args)
 trainer.train()
 display(record_grid_video(trainer, kind="classic-control"))
@@ -2365,7 +2401,7 @@ It's common to describe **PPO as on-policy** (because it generates an entirely n
 </details>
 
 
-We can fix catastrophic forgetting in the same way as we did in the DQN section (by having our replay memory keep some fraction of bad experiences from previous phases), but here we'll introduce another option - **reward shaping**. 
+We can fix catastrophic forgetting in the way suggested in the DQN section (by having our replay memory keep some fraction of bad experiences from previous phases), but here we'll introduce another option - **reward shaping**. 
 
 The rewards for `CartPole` encourage the agent to keep the episode running for as long as possible (which it then needs to associate with balancing the pole), but we can modify the reward to help the agent learn faster. Our GPU `CartPole` was designed for exactly this: `reward_function` is a separate method that `step` calls, so reward shaping is just a subclass that overrides this one method — the physics in `step` is untouched.
 
@@ -2417,8 +2453,8 @@ r'''
 ### Exercise - implement reward shaping
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 15-30 minutes on this exercise.
 > ```
@@ -2460,7 +2496,7 @@ class EasyCart(CartPole):
 # Swap the shaped env into ENV_DICT so `mode="classic-control"` builds it (we restore the
 # unshaped CartPole afterwards). `env_id` is just a label for the run name.
 ENV_DICT["classic-control"] = EasyCart
-args = PPOArgs(env_id="EasyCart", use_wandb=False, video_log_freq=50)
+args = PPOArgs(env_id="EasyCart", use_wandb=False, video_log_freq=50, device="cpu")  # CPU: faster for tiny nets (see above)
 trainer = PPOTrainer(args)
 trainer.train()
 ENV_DICT["classic-control"] = CartPole
@@ -2560,7 +2596,7 @@ ENV_DICT["classic-control"] = SpinCart
 # The shaped spinning reward is less stable than plain CartPole once the policy has spun up, so the
 # final video occasionally shows a policy that spun up and then partly lost it. It still spins, and
 # the run takes about 10 s on a CPU.
-args = PPOArgs(env_id="SpinCart", use_wandb=False, video_log_freq=50)
+args = PPOArgs(env_id="SpinCart", use_wandb=False, video_log_freq=50, device="cpu")  # CPU: faster for tiny nets (see above)
 trainer = PPOTrainer(args)
 trainer.train()
 ENV_DICT["classic-control"] = CartPole  # restore the unshaped env
@@ -2608,7 +2644,7 @@ r'''
 
 In this section, you'll extend your PPO implementation to play Atari games.
 
-The `gymnasium` library supports a variety of different Atari games - you can find them [here](https://ale.farama.org/environments/) (if you get a message when you click on this link asking whether you want to switch to gymnasium, ignore this and proceed to the gym site). You can try whichever ones you want, but we recommend you stick with the easier environments like Pong, Breakout, and Space Invaders.
+The `gymnasium` library supports a variety of different Atari games - you can find them [here](https://ale.farama.org/environments/). You can try whichever ones you want, but we recommend you stick with the easier environments like Pong, Breakout, and Space Invaders.
 
 The environments in this game are very different. Rather than having observations of shape `(4,)` (representing a vector of `(x, v, theta, omega)`), the raw observations are now images of shape `(210, 160, 3)`, representing pixels in the game screen. This leads to a variety of additional challenges relative to the Cartpole environment, for example:
 
@@ -2677,7 +2713,7 @@ You can see more details on the game-specific [documentation page](https://ale.f
 r'''
 ### Playing Breakout
 
-Just like for Cartpole and MountainCar, we've given you a Python file to play Atari games yourself. The file is called `play_breakout.py`, and running it (i.e. `python play_breakout.py`) will open up a window for you to play the game. Take note of the key instructions, which will be printed in your terminal.
+We've given you a Python file to play Atari games yourself. The file is called `play_breakout.py`, and running it (i.e. `python play_breakout.py`) will open up a window for you to play the game. Take note of the key instructions, which will be printed in your terminal.
 
 You should also be able to try out other games, by changing the relevant parts of the `play_breakout.py` file to match those games' [documentation pages](https://ale.farama.org/environments/complete_list/).
 '''
@@ -2704,11 +2740,12 @@ All the extra details except for one are just wrappers on the environment, which
 * **Frame Skipping** - we repeat the agent's action for a number of frames (by default 4), and sum the reward over these frames. This saves time when the model's forward pass is computationally more expensive than an environment step.
 * **Image Transformations** - we resize the image from `(210, 160)` to `(L, L)` for some smaller value `L` (in this case we'll use 84), and convert it to grayscale.
 
-Rather than chaining these wrappers ourselves, our accelerated `AtariEnvs` (the `mode="atari"` env,
-built on [EnvPool](https://envpool.readthedocs.io/)) applies **all of them internally**: noop-reset,
-max-and-skip (frame skipping), episodic-life, fire-reset, reward sign-clipping, grayscale + 84×84
-resize, and 4-frame stacking. So its observation is already the standard `(4, 84, 84)` preprocessed
-stack, scaled to `[0, 1]` — exactly what the CNN below consumes.
+Rather than chaining these wrappers ourselves, our accelerated Atari environments (what `mode="atari"`
+builds: `JaxAtariEnvs` on a GPU for Breakout and Pong, `AtariEnvs` otherwise; see "Training Atari"
+below) apply **all of them internally**: noop-reset, max-and-skip (frame skipping), episodic-life,
+fire-reset, reward sign-clipping, grayscale + 84×84 resize, and 4-frame stacking. So their observation
+is already the standard `(4, 84, 84)` preprocessed stack, scaled to `[0, 1]` — exactly what the CNN
+below consumes.
 
 It's worth having a think about the kind of information your actor & critic networks are getting from
 this 4-frame stack, and how this might make the RL task easier: stacking consecutive frames lets the
@@ -2734,8 +2771,8 @@ r'''
 ### Exercise - implement `get_actor_and_critic_atari`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -2844,10 +2881,17 @@ r'''
 ## Training Atari
 
 Now, you should be able to run an Atari training loop! Setting `mode="atari"` makes `PPOTrainer`
-build the environment with `AtariEnvs` (many Atari emulators running in parallel on EnvPool, with
-the standard `4x84x84` stack of frames, episodic-life and reward clipping). The emulators themselves are
-C++, stepped by a native thread pool rather than a Python loop, so we can run far more parallel
-environments than a Python-side gym vector wrapper can keep up with.
+build the environment with `make_atari_envs`, which gives you thousands of Atari games running in
+parallel, with the standard `4x84x84` stack of frames, episodic-life and reward clipping:
+
+* On a CUDA GPU, Breakout and Pong run in `JaxAtariEnvs`: [JAXAtari](https://github.com/k4ntz/JAXAtari)'s
+  reimplementations of the games in JAX, stepped on the GPU inside one compiled function, and handed to
+  PyTorch without copying (via DLPack). That's ~15-25x more env steps per second than the CPU emulators.
+* Otherwise (no GPU, or another game), `AtariEnvs`: the real Atari emulator (ALE), many copies stepped
+  in parallel by [EnvPool](https://envpool.readthedocs.io/)'s C++ thread pool on your CPU.
+
+The videos show the games the way you'd see them on an Atari (full colour, native resolution), not the
+84x84 grayscale frames the network sees.
 
 <details>
 <summary> Why 4 x 84 x 84? </summary>
@@ -2863,19 +2907,24 @@ to estimate both position and velocity of the objects on the screen.
 </details>
 
 <details>
-<summary> Why run the Atari environment on the CPU? </summary>
+<summary> Why reimplement Atari games on the GPU, and what's the catch? </summary>
 
-A note on speed: Atari is *CPU*-bound (the emulators run on CPU cores, even though the CNN is on the
-GPU), so unlike CartPole/MuJoCo this isn't pure-GPU end-to-end, but `EnvPool`'s many parallel
-emulators mean we get some feedback that the model is learning in a few minutes rather than ~40.
-The parameters below run 256 emulators in parallel (more envs amortise the per-step overhead of
-the policy forward pass and the CPU-GPU transfer) for 1.5M env steps, about 4 minutes on a fast
-machine. Don't expect it to fully converge in that time (a high Breakout score takes many times more
-steps); you should see the score climb steadily off zero. There are [GPU accelerated versions](https://github.com/NVLABs/cule) 
-of the Atari environment which [I've](https://github.com/davidquarel/cule) attempted 
-to patch to work with modern CUDA, but it doesn't provide that big a speed-up 
-(Atari emulators are hard to optimize for GPU I suppose!),
-so we just use a CPU-based version written in C++, which still runs pretty fast. 
+Emulating the Atari's actual hardware on a GPU is hard: there are [GPU emulators](https://github.com/NVLABs/cule),
+which [I've](https://github.com/davidquarel/cule) attempted to patch to work with modern CUDA, but they
+don't give much of a speed-up. JAXAtari takes the other route: it rewrites each game's rules in JAX
+(drawing the screen from sprites taken from the original game), so the GPU can step thousands of games
+at once. With the parameters below, Breakout trains in about 2 minutes and Pong in about 3.5 on a
+modern GPU, instead of about 6 and 9 minutes on EnvPool's CPU emulators (measured on an RTX 4090 box
+with 4 CPU cores).
+
+The catch: they are reimplementations, and close isn't identical. We trained PPO on JAXAtari's Pong
+until it won its games ~21-3, then played the same agent on the real Pong (ALE): it lost ~1-21. Small
+differences in the pictures or the game's behaviour are enough to throw off a CNN policy. That doesn't
+matter for learning how PPO works, but scores you get here aren't comparable to Atari scores in papers.
+Use `AtariEnvs` (or `make_atari_envs` on a machine without a GPU) if you want the real games.
+
+The first time you create a `JaxAtariEnvs`, it downloads JAXAtari's sprites (a few MB), and JAX takes a
+few seconds to compile the game.
 
 </details>
 
@@ -2903,8 +2952,10 @@ if SLOW:
     trainer = PPOTrainer(args)
     trainer.train()
 
-    # A 4x4 grid video of 16 of the trained agent's Breakout games (cells flash red when an env resets):
-    display(record_grid_video(trainer, kind="atari"))
+    # A video of the trained agent's games (with JaxAtariEnvs: 4 games in full colour; a cell flashes red when a
+    # life is lost). Actions are sampled, so the agent can't get stuck never pressing FIRE after losing a life.
+    # (EnvPool fallback: a 2x2 grid of 600 steps at 20 fps.)
+    display(record_grid_video(trainer, kind="atari", deterministic=False, steps=600, rows=2, cols=2, fps=20))
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -2912,8 +2963,9 @@ if SLOW:
 
 r'''
 You can also try **Pong**. Its reward is sparser, so it starts slower: with the parameters below
-(3M env steps, about 7 minutes on a fast machine) you should see the score climb from -21 to around -15.
-Train for longer if you want to see it actually start winning points:
+(3M env steps) the agent wins most points on JAXAtari's Pong, ending around +18 (about 3.5 minutes on a
+modern GPU). On EnvPool's real Pong (about 9 minutes on 4 CPU cores) the same run only gets from -21 to
+around -13; train for longer there if you want to see it start winning:
 '''
 
 # ! CELL TYPE: code
@@ -2936,14 +2988,14 @@ if SLOW:
     )
     trainer = PPOTrainer(args)
     trainer.train()
-    display(record_grid_video(trainer, kind="atari"))
+    display(record_grid_video(trainer, kind="atari", deterministic=False, steps=600, rows=2, cols=2, fps=20))
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
 # ! TAGS: []
 
 r'''
-Note that this will probably take a lot longer to train than your previous experiments, because the architecture is much larger, and finding an initial strategy is much harder than it was for CartPole. Don't worry if it starts off with pretty bad performance (with the Breakout parameters above, the run is 1.5M env steps, which takes about 4 minutes on a fast machine; see the dropdown above. The Pong run is twice as long). You can always experiment with different methods to try and boost performance early on, like an entropy bonus which is initially larger, then decays (analogous to our epsilon scheduling in DQN, which would reduce the probability of exploration over time).
+Note that this will probably take a lot longer to train than your previous experiments, because the architecture is much larger, and finding an initial strategy is much harder than it was for CartPole. Don't worry if it starts off with pretty bad performance (with the Breakout parameters above, the run is 1.5M env steps, which takes about 2 minutes with JAXAtari on a modern GPU or about 6 minutes on EnvPool's CPU emulators; see the dropdown above. The Pong run is twice as long). You can always experiment with different methods to try and boost performance early on, like an entropy bonus which is initially larger, then decays (analogous to our epsilon scheduling in DQN, which would reduce the probability of exploration over time).
 
 Here is a video produced from a successful run, using the parameters above:
 
@@ -2989,7 +3041,7 @@ r'''
 # ! TAGS: []
 
 r'''
-> A note for anyone who has fought MuJoCo installs before - the original `mujoco-py` environments were notoriously demanding about library versions (and required Python `<3.11`, breaking Colab). None of that applies here: our MuJoCo section runs on [Brax](https://github.com/google/brax) (MuJoCo physics in JAX, on the GPU), which is a plain pip install with no special Python version required.
+> A note for anyone who has fought MuJoCo installs before - the original `mujoco-py` environments were notoriously demanding about library versions (and required Python `<3.11`, breaking Colab). None of that applies here: our MuJoCo section uses gym's MuJoCo environments as simulated by [EnvPool](https://github.com/sail-sg/envpool) (the same library that runs our Atari emulators), plus the official [`mujoco`](https://github.com/google-deepmind/mujoco) package for rendering videos. Both are plain pip installs with no special Python version required.
 '''
 
 # ! CELL TYPE: markdown
@@ -2999,7 +3051,7 @@ r'''
 r'''
 ## Installation & Rendering
 
-The physics packages (`brax`, `mujoco`, and the pinned `jax`) were installed along with the rest of the course requirements - the first commented line below is only needed if you're on a fresh machine (e.g. Colab).
+The physics packages (`envpool`, `mujoco-warp` for the GPU Humanoid at the end of this section, and `mujoco` for rendering) were installed along with the rest of the course requirements - the first commented line below is only needed if you're on a fresh machine (e.g. Colab).
 
 Rendering videos is the one part that touches system libraries. We replay rollouts through the official `mujoco.Renderer` (via the thin wrapper in `part3_ppo/mujoco_rendering.py`), which produces the classic gym-style MP4s - robot geometry, checkerboard floor, and a `track` camera that follows the agent. Offscreen rendering needs *some* OpenGL backend to exist on the machine, and mujoco alone handles this badly on headless boxes (it commits to a backend at import time, defaulting to GLFW which needs a display) - our wrapper instead probes for one that actually works (`$MUJOCO_GL` if set, otherwise the first of EGL → OSMesa → GLFW). Depending on your machine:
 
@@ -3007,15 +3059,14 @@ Rendering videos is the one part that touches system libraries. We replay rollou
 * **Headless with sudo** (most rented GPU boxes): install OSMesa, a software OpenGL implementation, with the single `apt-get` line below. (If your machine has full NVIDIA OpenGL drivers - Colab does - you can instead set `os.environ["MUJOCO_GL"] = "egl"` before rendering, for GPU-accelerated rendering.)
 * **Headless without sudo** (shared clusters): install OSMesa from conda-forge instead, with the `conda create` line below. Note the version pin: `mesalib` 25+ no longer ships OSMesa. You don't need to activate the env or set `LD_LIBRARY_PATH` - our renderer finds and preloads `libOSMesa` from `$CONDA_PREFIX` or `~/.conda/envs/*` automatically.
 
-If no OpenGL backend can be set up at all, `record_brax_video` falls back to Brax's interactive three.js viewer, which renders client-side in your browser with no GL needed - you'll still see your agent, just in an interactive 3D viewer rather than an MP4.
+If no OpenGL backend can be set up at all, `record_mujoco_video` falls back to a 2D stick-figure animation of the same rollout - you'll still see your agent, just drawn as a side-on stick figure rather than the full 3D render.
 '''
 
 # ! CELL TYPE: code
 # ! FILTERS: [~py]
 # ! TAGS: [master-comment]
 
-# %pip install brax==0.14.2 mujoco   # only on a fresh machine (e.g. Colab); already in the course requirements.
-#                                     # Uses the preinstalled jax: Colab ships it with the CUDA plugin matching its torch.
+# %pip install envpool==1.2.5 mujoco "mujoco-warp>=4.1,<4.2"   # only on a fresh machine (e.g. Colab); already in the course requirements.
 
 # !sudo -n apt-get install -y libosmesa6                     # headless + sudo: software GL for MP4 rendering
 # !conda create -y -n oslibs -c conda-forge "mesalib=24.3.4" # headless, no sudo: same library via conda-forge
@@ -3042,20 +3093,20 @@ They represent the **torque** applied between the three different links of the h
 
 How do we deal with a continuous action space, when it comes to choosing actions? Rather than our actor network's output being a vector of `logits` which we turn into a probability distribution via `Categorical(logits=logits)`, we instead have our actor output two vectors `mu` and `log_sigma`, which we turn into a normal distribution which is then sampled from.
 
-The observations take the form of a vector of 11 values describing the positions and velocities of the Hopper's body and joints. So unlike for Atari, we can't directly visualize the environment from its observations. Instead, `record_brax_video` replays a recorded rollout through `mujoco.Renderer` (via `part3_ppo/mujoco_rendering.py`, which handles headless GL-backend selection), giving the same video gym's `env.render()` would: the actual robot geometry on a checkerboard floor, with a tracking camera that follows the agent. This needs an OpenGL backend (see "Installation & Rendering" above); if none is available it falls back to Brax's interactive in-browser 3D viewer. The cell below shows a short *random* rollout of an untrained Hopper (it just topples over):
+The observations take the form of a vector of 11 values describing the positions and velocities of the Hopper's body and joints. So unlike for Atari, we can't directly visualize the environment from its observations. Instead, `record_mujoco_video` replays a recorded rollout through `mujoco.Renderer` (via `part3_ppo/mujoco_rendering.py`, which handles headless GL-backend selection), giving the same video gym's `env.render()` would: the actual robot geometry on a checkerboard floor, with a tracking camera that follows the agent. This needs an OpenGL backend (see "Installation & Rendering" above); if none is available it falls back to a 2D stick-figure animation. The cell below shows a short *random* rollout of an untrained Hopper (it just topples over):
 '''
 
 # ! CELL TYPE: code
 # ! FILTERS: []
 # ! TAGS: [main]
 
-env = BraxEnvs("Hopper-v4", num_envs=1, seed=0)  # GPU (Brax) Hopper
+env = MujocoEnvs("Hopper-v4", num_envs=1, seed=0)  # Hopper, simulated on the CPU by EnvPool
 
 print(env.single_action_space)
 print(env.single_observation_space)
-# Render a short *random* rollout to a gym-style MP4 (tracking camera; falls back to Brax's
-# in-browser 3D viewer if no OpenGL backend is available).
-display(record_brax_video(env, actor=None, steps=150))
+# Render a short *random* rollout to a gym-style MP4 (tracking camera; falls back to a 2D
+# stick-figure animation if no OpenGL backend is available).
+display(record_mujoco_video(env, actor=None, steps=150))
 
 # ! CELL TYPE: markdown
 # ! FILTERS: [soln,st]
@@ -3093,7 +3144,7 @@ r'''
 
 Just like for Atari, there are a few messy implementational details which will be taken care of with gym wrappers. For example, if we generate our actions by sampling from a normal distribution, then there's some non-zero chance that our action will be outside of the allowed action space. We deal with this by clipping the actions to be within the allowed range (in this case between -1 and 1).
 
-See the `BraxEnvs.step` method in `rl_utils.py` (and read details 5-9 on the PPO page) for more information.
+See the `MujocoEnvs.step` method in `rl_utils.py` (and read details 5-9 on the PPO page) for more information.
 '''
 
 # ! CELL TYPE: markdown
@@ -3125,8 +3176,8 @@ r'''
 ### Exercise - implement `Actor` and `Critic`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -3228,8 +3279,8 @@ r'''
 ### Exercise - additional rewrites
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You should spend up to 10-25 minutes on this exercise.
 > ```
@@ -3271,7 +3322,7 @@ Below, we've given you a template for all the things you'll need to change (with
 # ! TAGS: []
 
 class PPOAgentCts(PPOAgent):
-    def play_step(self) -> list[dict]:
+    def play_step(self) -> dict:
         """
         Changes required:
             - actor returns (mu, sigma, dist), with dist used to sample actions
@@ -3292,7 +3343,7 @@ class PPOAgentCts(PPOAgent):
 
         actions = dist.sample()
 
-        # Step the GPU env with the action tensor directly (Brax / swing-up stay on-device)
+        # Step the env with the action tensor directly (swing-up stays on the GPU; MujocoEnvs moves it to the CPU itself)
         next_obs, rewards, next_terminated, next_truncated, infos = self.envs.step(actions)
 
         # DISCRETE VERSION: no need to sum logprobs
@@ -3434,14 +3485,12 @@ class PPOTrainerCts(PPOTrainer):
 r'''
 ## Training MuJoCo
 
-Now, you should be ready to run your training loop! We recommend using the following parameters, based on the original implementation which the [37 Implementational Details](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details) post is based on, but with far fewer parallel environments (see the comment in the cell). Here,
-the network is small enough, and the dynamics of the environment simple enough,
-that it trains reasonably well (and often faster) on CPU alone!
+Now, you should be ready to run your training loop! We recommend using the following parameters, based on the original implementation which the [37 Implementational Details](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details) post is based on (discount factor 0.99, 32 minibatches), but with 64 parallel environments and fewer epochs per batch, which learns faster in wall-clock time. Everything runs on the CPU, even if you have a GPU: EnvPool steps the 64 hoppers in parallel in C++, and the networks are so small that the GPU would spend its time waiting on the overhead of launching each operation (see the comment next to `device` in the cell).
 
 As for CartPole, `video_log_freq` gives you a live video during training: here a 2x2 grid of the
 first 4 environments over their last ~2.4 seconds, rendered with `mujoco.Renderer` from poses the
-environment records as it steps (so it costs no extra environment steps, just ~2 s of rendering
-every 50 phases). Expect to watch the hopper go from toppling over, to the big single jump, to
+environment records as it steps (so it costs no extra environment steps, just ~3 s of rendering
+every 25 phases). Expect to watch the hopper go from toppling over, to the big single jump, to
 stringing jumps together.
 '''
 
@@ -3454,19 +3503,25 @@ if SLOW:
         env_id="Hopper-v4",
         wandb_project_name="PPOMuJoCo",
         mode="mujoco",
-        total_phases=200,  # solves (return >= 1000) after ~60-120 phases; 64 envs is as fast as 2048 and runs on a CPU
+        total_phases=300,  # return passes 1000 after ~100 phases and reaches ~2000 by the end (~2-3 min)
+        video_log_freq=25,  # a live video every 25 phases (~3 s each)
         num_envs=64,
         num_steps_per_rollout=32,
-        num_minibatches=8,
+        num_minibatches=32,
+        batches_per_learning_phase=4,
         lr=1e-3,
-        gamma=0.97,
+        gamma=0.99,
         ent_coef=0.0,
         vf_coef=0.5,
+        # CPU even if you have a GPU: these 64-unit networks and 64-sample minibatches are too small for a GPU
+        # to help, so each of the 128 updates per phase is dominated by kernel-launch overhead. Measured on an
+        # RTX 4090 box restricted to 2 / 4 CPU cores: 0.44 / 0.40 s per phase on CPU vs 0.82 / 0.83 s on GPU.
+        device="cpu",
     )
     trainer = PPOTrainerCts(args)
     trainer.train()
-    # gym-style MP4 of the trained agent (tracking camera; in-browser viewer fallback)
-    display(record_brax_video(trainer.envs, trainer.agent.actor))
+    # gym-style MP4 of the trained agent (tracking camera; stick-figure fallback)
+    display(record_mujoco_video(trainer.envs, trainer.agent.actor))
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -3504,9 +3559,13 @@ You can check out the other MuJoCo environments [here](https://gymnasium.farama.
 
 r'''
 If `Hopper-v4` was no trouble, you can also try [Humanoid](https://gymnasium.farama.org/environments/mujoco/humanoid/): 
-a much higher-dimensional body. With the accelerated environment provided
-by [Brax](https://github.com/google/brax) on the GPU the model learns an awkward walking gait
-in only a few minutes:
+a much higher-dimensional body (17 motors instead of 3), which needs tens of millions of environment
+steps rather than a few hundred thousand. Simulating that many steps on a CPU would take a long time, so
+if you have a CUDA GPU, `mode="mujoco"` builds Humanoid with
+[MuJoCo Warp](https://github.com/google-deepmind/mujoco_warp) instead: a GPU port of MuJoCo by
+DeepMind and NVIDIA, which simulates thousands of humanoids in parallel on the GPU, with the same
+observations and rewards as gym's `Humanoid-v4` (see `WarpHumanoidEnvs` in `rl_utils.py`). With the
+parameters below, the model learns to walk in 5-7 minutes on a modern GPU (including the live videos):
 '''
 
 # ! CELL TYPE: code
@@ -3518,27 +3577,29 @@ if SLOW:
         env_id="Humanoid-v4",
         wandb_project_name="PPOMuJoCo",
         mode="mujoco",
-        total_phases=228,
+        total_phases=300,  # ~20M env steps: return passes 5000 (staying up for the whole episode) after ~150 phases
         num_envs=2048,
         num_steps_per_rollout=32,
-        num_minibatches=8,
+        num_minibatches=32,
+        batches_per_learning_phase=4,
         lr=1e-3,
+        gamma=0.99,
         ent_coef=0.0,
         vf_coef=0.5,
     )
     trainer = PPOTrainerCts(args)
     trainer.train()
-    display(record_brax_video(trainer.envs, trainer.agent.actor))
+    display(record_mujoco_video(trainer.envs, trainer.agent.actor, steps=400))
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
 # ! TAGS: []
 
 r'''
-Here is a video produced from a successful run, using the parameters provided above:
+Here is a video produced from a successful run, using the parameters provided above (~5 minutes on an RTX 4090):
 
-<video width="400" height="420" controls>
-<source src="https://raw.githubusercontent.com/ARENA-education/ARENA_img/main/misc/media-23/2307.mp4" type="video/mp4">
+<video width="480" height="368" controls>
+<source src="https://raw.githubusercontent.com/ARENA-education/ARENA_img/main/misc/media-23/2308.mp4" type="video/mp4">
 </video>
 '''
 
@@ -3614,14 +3675,15 @@ if SLOW:
         env_id="MountainCar-v0",
         wandb_project_name="PPOMountainCar",
         mode="mountain-car",
-        total_phases=585,  # reaches the flag after ~150-400 phases. This task wants updates, not samples: 2048 envs never got there
+        total_phases=400,  # with ent_coef=0.03, all 8 seeds we tried reach the flag within 400 phases (~35 s on a CPU). This task wants updates, not samples: 2048 envs never got there
         num_envs=16,
         num_steps_per_rollout=64,
         num_minibatches=4,
         lr=3e-3,
         gamma=0.99,
-        ent_coef=0.01,
+        ent_coef=0.03,  # more exploration: at 0.01 only ~half of seeds ever found the flag
         vf_coef=0.5,
+        device="cpu",  # ~2x faster than a GPU for this tiny network (see the CartPole training cell)
     )
     trainer = PPOTrainer(args)
     trainer.train()
@@ -3636,8 +3698,8 @@ r'''
 ### Exercise - design a reward function for Pendulum
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 15-25 minutes on this exercise.
 > ```
@@ -3772,6 +3834,7 @@ if SLOW:
         gamma=0.95,
         ent_coef=0.0,
         vf_coef=0.5,
+        device="cpu",  # ~2x faster than a GPU for this tiny network (see the CartPole training cell)
     )
     trainer = PPOTrainerCts(args)
     trainer.train()
@@ -3794,7 +3857,9 @@ closed-loop feedback policy rather than a memorised torque sequence.
 
 Like our other accelerated environments it inherits from `GPUEnv` and runs **entirely on the GPU**:
 the equations of motion (a batched 3×3 manipulator-form linear solve) are integrated with RK4 for
-thousands of carts in parallel, so a step never leaves the device. The 8-D observation is
+thousands of carts in parallel, so a step never leaves the device. (On a GPU, the integration is also
+wrapped in `torch.compile`, which fuses its hundreds of tiny per-step operations into a few GPU kernels,
+making the environment ~2x faster; see `_compile_on_cuda` in `gpu_env.py`.) The 8-D observation is
 `[x, x', cos θ₁, sin θ₁, cos θ₂, sin θ₂, θ₁', θ₂']` (angles as cos/sin pairs to avoid the 2π wrap
 discontinuity) and the single continuous action is the cart
 force, so we reuse the same Gaussian `Actor`/`Critic` as MuJoCo (`get_actor_and_critic` routes
@@ -3812,9 +3877,9 @@ A couple of design points worth noting:
   with a mild pull to the rail centre and small penalties on control effort, joint velocities, and
   a crash off the rail.
 
-It trains to a clear swing-up in a couple of minutes on a single GPU, but don't expect a balance yet. With
+It trains to a clear swing-up in under 2 minutes on a single GPU, but don't expect a balance yet. With
 the arguments below the agent learns to pump energy in and fling both poles over the top, but it doesn't
-learn to stop there: in our runs (two seeds, about 2.5 minutes each on an RTX 4090) both poles were upright
+learn to stop there: in our runs (two seeds, before the `torch.compile` speed-up, about 2.5 minutes each on an RTX 4090) both poles were upright
 for only 1-2% of the final 100 steps, with the poles still spinning through the top at 7-9 rad/s. Catching
 and holding the inverted position is the hard part of this task, so treat it as an open challenge: try
 more phases, a reward term that penalises angular velocity near the top, or a curriculum that starts some

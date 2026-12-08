@@ -264,10 +264,9 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import torch as t
-from dotenv import load_dotenv
 from huggingface_hub import hf_hub_download
 from IPython.display import HTML, IFrame, display
-from jaxtyping import Float, Int
+from jaxtyping import Float, Int, Real
 from rich import print as rprint
 from rich.table import Table
 from sae_lens import SAE, ActivationsStore, HookedSAETransformer
@@ -587,8 +586,8 @@ r'''
 ### Exercise (1/3) - implement the `SparseTensor` class
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵⚪⚪⚪⚪
+> Difficulty: 2
+> Importance: 1
 > 
 > You should spend up to 10-15 minutes on this exercise (or skip it)
 > ```
@@ -686,8 +685,8 @@ r'''
 ### Exercise (2/3) - implement `latent_acts_to_later_latent_acts`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -760,8 +759,8 @@ r'''
 ### Exercise (3/3) - implement `latent_to_latent_gradients`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You should spend up to 20-40 minutes on this exercise.
 > ```
@@ -1008,8 +1007,8 @@ r'''
 ### Exercise - get token-to-latent gradients
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 4
+> Importance: 2
 > 
 > You should spend up to 30-40 minutes on this exercise.
 > ```
@@ -1140,8 +1139,8 @@ r'''
 ### Exercise - get latent-to-logit gradients
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 4
+> Importance: 2
 > 
 > You should spend up to 30-45 minutes on this exercise.
 > ```
@@ -1371,8 +1370,8 @@ r'''
 ### Exercise (optional) - find induction circuits in attention SAEs
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 5
+> Importance: 3
 > 
 > You should spend up to 30-60 minutes on this exercise.
 > ```
@@ -1471,7 +1470,7 @@ def latent_acts_to_later_latent_acts_attn(
 
 
 def latent_to_latent_gradients_attn(
-    tokens: Int[Tensor, "batch seq"],
+    tokens: Int[Tensor, "*batch seq"],
     sae_from: SAE,
     sae_to: SAE,
     model: HookedSAETransformer,
@@ -1856,8 +1855,8 @@ def get_k_largest_indices(
 
 
 def index_with_buffer(
-    x: Float[Tensor, "batch seq"], indices: Int[Tensor, "k 2"], buffer: int | None = None
-) -> Float[Tensor, " k *buffer_x2_plus1"]:
+    x: Real[Tensor, "batch seq"], indices: Int[Tensor, "k 2"], buffer: int | None = None
+) -> Real[Tensor, " k *buffer_x2_plus1"]:
     rows, cols = indices.unbind(dim=-1)
     if buffer is not None:
         rows = einops.repeat(rows, "k -> k buffer", buffer=buffer * 2 + 1)
@@ -1993,8 +1992,8 @@ r'''
 ### Exercise - compute de-embedding
 
 > ```yaml
-> Difficulty: 🔴⚪⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 1
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -2145,8 +2144,8 @@ r'''
 ### Exercise - correct the de-embedding function
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-20 minutes on this exercise.
 > ```
@@ -2728,7 +2727,7 @@ You can read more about GemmaScope 2 [here](https://deepmind.google/blog/gemma-s
 r'''
 ## Setup: loading Gemma 3-1B IT with transcoders
 
-We'll use **Gemma 3-1B IT** with **GemmaScope 2 transcoders** from SAELens. Note that first you'll need to get an API key from HuggingFace and put it in the `.env` file as `HF_TOKEN`, since the Gemma model is gated.
+We'll use **Gemma 3-1B IT** with **GemmaScope 2 transcoders** from SAELens. Note that first you'll need to get an API key from HuggingFace, since the Gemma model is gated, and add it as `HF_TOKEN`: on Colab as a secret (see the System Requirements dropdown at the top), anywhere else as a line `HF_TOKEN=...` in a file called `.env` at the top of the repo (`ARENA_materials/.env`). Then re-run the setup cell at the top of the notebook, which loads it.
 
 You can read the [HuggingFace readme](https://huggingface.co/google/gemma-scope-2-1b-it) to see how the gemmascope-2 model series are saved. TLDR:
 
@@ -2750,16 +2749,19 @@ Once you've got an API key, let's load the model and transcoders.
 # ! TAGS: [main]
 
 # Load huggingface token
-load_dotenv(dotenv_path=str(exercises_dir / ".env"))
 HF_TOKEN = os.getenv("HF_TOKEN")
-assert HF_TOKEN, "Please set HF_TOKEN in your chapter1_transformer_interp/exercises/.env file"
+assert HF_TOKEN, "HF_TOKEN isn't set: add it (see above), then re-run the setup cell at the top"
 
 if MAIN and FLAG_RUN_SECTION_3:
-    # Free GPU memory
-    for name in ["gpt2", "gpt2_saes", "attn_saes", "gpt2_transcoders", "gpt2_transcoder"]:
+    # Free everything from sections 1 and 2 that still holds GPU memory
+    for name in (
+        ["gpt2", "gpt2_saes", "attn_saes", "gpt2_transcoders", "gpt2_transcoder"]
+        + ["gpt2_act_store", "sae", "transcoder"]  # the last two are leftover loop variables
+    ):
         globals().pop(name, None)
     gc.collect()
     t.cuda.empty_cache()
+    utils.release_host_memory()
 
     # Load gemma_3_1b model using HF token
     with utils.skip_noop_weight_processing():  # saves host RAM, same weights
@@ -2960,8 +2962,8 @@ r'''
 ### Exercise - implement `TranscoderReplacementHooks`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵🔵
+> Difficulty: 3
+> Importance: 5
 > 
 > You should spend up to 25-30 minutes on this exercise.
 > ```
@@ -3270,8 +3272,8 @@ r'''
 ### Exercise - implement `compute_salient_logits`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -3437,8 +3439,8 @@ r'''
 ### Exercise (1/3) - implement `build_embedding_nodes`
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 2
+> Importance: 4
 > 
 > You should spend up to 5-10 minutes on this exercise.
 > ```
@@ -3524,8 +3526,8 @@ r'''
 ### Exercise (2/3) - implement `build_intermediate_nodes`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 15-20 minutes on this exercise.
 > ```
@@ -4050,8 +4052,8 @@ r'''
 ### Exercise (1/2) - implement `prepare_backward_batches`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 15-20 minutes on this exercise.
 > ```
@@ -4171,8 +4173,8 @@ r'''
 ### Exercise (2/2) - implement `compute_adjacency_matrix`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵🔵🔵🔵
+> Difficulty: 5
+> Importance: 5
 > 
 > You should spend up to 30-40 minutes on this exercise.
 > This is the hardest and most important exercise in this section.
@@ -4319,8 +4321,10 @@ def compute_adjacency_matrix(
     # return adjacency_matrix
     # END EXERCISE
 
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: []
 
-# HIDE
 if MAIN and FLAG_RUN_SECTION_3:
     batches = prepare_backward_batches(graph, batch_size=8 if LOW_GPU_MEM else 32)
     print("Got batches...")
@@ -4356,7 +4360,6 @@ if MAIN and FLAG_RUN_SECTION_3:
         compute_adjacency_matrix, gemma_3_1b, tokens, graph, freeze, tc_hooks, batches, START_POSN
     )
     print("All compute_adjacency_matrix tests passed!")
-# END HIDE
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -4427,8 +4430,8 @@ r'''
 ### Exercise - implement `compute_influence`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 15-20 minutes on this exercise.
 > ```
@@ -4561,8 +4564,8 @@ r'''
 ### Exercise (1/2) - implement `prune_nodes`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -4648,8 +4651,8 @@ r'''
 ### Exercise (2/2) - implement `prune_edges`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -5213,12 +5216,23 @@ We'll also use visualization tools (provided in `utils.py`) for drawing circuit 
 from circuit_tracer import ReplacementModel
 from circuit_tracer import attribute as circuit_tracer_attribute
 
+# what ReplacementModel.from_pretrained(..., backend="transformerlens") returns (ReplacementModel itself is a factory)
+from circuit_tracer.replacement_model.replacement_model_transformerlens import TransformerLensReplacementModel
+
 if MAIN and FLAG_RUN_SECTION_4:
     # Free section 3's Gemma 3-1B + transcoders (the bonus reloads them) and other large leftovers
-    for name in ["gemma_3_1b", "transcoders", "freeze", "tc_hooks", "cache", "adjacency_matrix", "gpt2_act_store"]:
+    for name in (
+        ["gemma_3_1b", "transcoders", "freeze", "tc_hooks", "cache", "adjacency_matrix", "example_data_by_layer"]
+        + ["graph", "batches", "reading_vecs", "logits_with_hooks", "logits_original"]
+        + ["gpt2", "gpt2_saes", "attn_saes", "gpt2_transcoders", "gpt2_transcoder"]
+        + ["gpt2_act_store", "sae", "transcoder"]
+    ):
         globals().pop(name, None)
+    if "result" in globals():  # the bonus needs `result`: just drop its autograd graph (holds Gemma 3's W_U)
+        result.graph.reading_vecs = result.graph.reading_vecs.detach()
     gc.collect()
     t.cuda.empty_cache()
+    utils.release_host_memory()
 
     # Gemma 2-2B + its transcoders take ~16 GiB in float32, so the low-memory path uses bfloat16
     with utils.skip_noop_weight_processing():
@@ -5409,7 +5423,7 @@ Intervention = namedtuple("Intervention", ["supernode", "scaling_factor"])
 
 
 def supernode_intervention(
-    model: "ReplacementModel",
+    model: "TransformerLensReplacementModel",
     intervention_graph: "utils.InterventionGraph",
     interventions: list[Intervention],
     replacements: dict[str, "utils.Supernode"] | None = None,
@@ -5648,8 +5662,8 @@ r'''
 ### Exercise - cross-prompt feature swapping
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵🔵
+> Difficulty: 3
+> Importance: 5
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > ```
@@ -5666,7 +5680,7 @@ In the quick test after the function, we only switch on a single California feat
 # ! TAGS: []
 
 def cross_prompt_swap(
-    model: "ReplacementModel",
+    model: "TransformerLensReplacementModel",
     base_prompt: str,
     swap_prompt: str,
     features_off: list,
@@ -5912,8 +5926,8 @@ r'''
 ### Exercise - sustained interventions during generation
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 15-20 minutes on this exercise.
 > ```
@@ -5928,7 +5942,7 @@ Once you've implemented this, try some of the bonus explorations at the end of t
 # ! TAGS: []
 
 def generate_with_intervention(
-    model: "ReplacementModel",
+    model: "TransformerLensReplacementModel",
     prompt: str,
     interventions: list,
     max_new_tokens: int = 20,
@@ -6052,8 +6066,8 @@ r'''
 ## Manual attribution graphs
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 >
 > You should spend up to 30-40 minutes on these exercises.
 > They deepen your understanding of the linearised model but are not required.
@@ -6078,6 +6092,7 @@ if MAIN and FLAG_RUN_SECTION_3:
         pass
     gc.collect()
     t.cuda.empty_cache()
+    utils.release_host_memory()
     if "gemma_3_1b" not in globals():  # section 4 freed them: reload
         with utils.skip_noop_weight_processing():
             gemma_3_1b = HookedSAETransformer.from_pretrained(
@@ -6111,8 +6126,8 @@ r'''
 ### Exercise - implement `map_through_ln`, `map_through_attn`, `map_through_mlp`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You should spend up to 15-20 minutes on this exercise.
 > ```
@@ -6250,8 +6265,8 @@ r'''
 ### Exercise - implement `compute_adjacency_matrix_manual`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You should spend up to 20-25 minutes on this exercise.
 > ```

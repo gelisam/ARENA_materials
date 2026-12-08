@@ -95,8 +95,9 @@ if MAIN:
     prompt = "The Eiffel Tower is in the city of"
 
     with model.trace(prompt, remote=REMOTE):
-        # Save the model's hidden states
-        hidden_states = model.transformer.h[-1].output[0].save()
+        # Save the model's hidden states (a block's output is a tuple locally, but a plain tensor on NDIF - see below)
+        out = model.transformer.h[-1].output
+        hidden_states = (out[0] if isinstance(out, tuple) else out).save()
 
         # Save the model's logit output
         logits = model.lm_head.output[0, -1].save()
@@ -174,14 +175,14 @@ class ICLSequence:
     Uses the default template "Q: {x}\nA: {y}" (with separate pairs split by "\n\n").
     """
 
-    def __init__(self, word_pairs: list[tuple[str, str]]):
+    def __init__(self, word_pairs: list[tuple[str, str]] | list[list[str]]):
         self.word_pairs = word_pairs
         self.x, self.y = zip(*word_pairs)
 
     def __len__(self):
         return len(self.word_pairs)
 
-    def __getitem__(self, idx: int):
+    def __getitem__(self, idx: int | slice):
         return self.word_pairs[idx]
 
     def prompt(self):
@@ -231,7 +232,7 @@ class ICLDataset:
 
     def __init__(
         self,
-        word_pairs: list[list[str]],
+        word_pairs: list[tuple[str, str]] | list[list[str]],
         size: int,
         n_prepended: int,
         bidirectional: bool = True,
@@ -286,7 +287,7 @@ class ICLDataset:
     def __len__(self):
         return self.size
 
-    def __getitem__(self, idx: int):
+    def __getitem__(self, idx: int | slice):
         return self.seqs[idx]
 
 # %%
@@ -335,7 +336,9 @@ def calculate_h(model: LanguageModel, dataset: ICLDataset, layer: int = -1) -> t
             average hidden state tensor at final sequence position, of shape (d_model,)
     """
     with model.trace(dataset.prompts, remote=REMOTE):
-        h = model.transformer.h[layer].output[0][:, -1].mean(dim=0).save()
+        out = model.transformer.h[layer].output
+        hidden_states = out[0] if isinstance(out, tuple) else out
+        h = hidden_states[:, -1].mean(dim=0).save()
         logits = model.lm_head.output[:, -1]
         next_tok_id = logits.argmax(dim=-1).save()
 
@@ -426,7 +429,8 @@ def intervene_with_h(
         # Next, run a forward pass on the zero-shot prompts where we do intervene
         with tracer.invoke(prompts):
             # Add the h-vector to the residual stream, at the last sequence position
-            hidden_states = model.transformer.h[layer].output[0]
+            out = model.transformer.h[layer].output
+            hidden_states = out[0] if isinstance(out, tuple) else out
             hidden_states[:, -1] += h.to(hidden_states.device)
             # Also save completions
             token_completions_intervention = model.lm_head.output[:, -1].argmax(dim=-1).save()
@@ -526,13 +530,15 @@ def calculate_h_and_intervene(
 
     with model.trace(remote=REMOTE) as tracer:
         with tracer.invoke(prompts):
-            h_vec = model.transformer.h[layer].output[0][:, -1].mean(dim=0)
+            out = model.transformer.h[layer].output
+            h_vec = (out[0] if isinstance(out, tuple) else out)[:, -1].mean(dim=0)
 
         with tracer.invoke(zero_shot_prompts):
             clean_tokens = model.lm_head.output[:, -1].argmax(dim=-1).save()
 
         with tracer.invoke(zero_shot_prompts):
-            hidden = model.transformer.h[layer].output[0]
+            out = model.transformer.h[layer].output
+            hidden = out[0] if isinstance(out, tuple) else out
             hidden[:, -1] += h_vec
             intervene_tokens = model.lm_head.output[:, -1].argmax(dim=-1).save()
 
@@ -558,7 +564,7 @@ def calculate_h_and_intervene_logprobs(
     dataset: ICLDataset,
     zero_shot_dataset: ICLDataset,
     layer: int,
-) -> tuple[list[float], list[float]]:
+) -> tuple[Float[Tensor, " n_prompts"], Float[Tensor, " n_prompts"]]:
     """
     Extracts the vector `h`, intervenes by adding `h` to the residual stream of a set of generated
     zero-shot prompts, all within the same forward pass. Returns the logprobs on correct tokens from
@@ -575,10 +581,10 @@ def calculate_h_and_intervene_logprobs(
             the layer we'll be extracting the `h`-vector from
 
     Returns:
-        correct_logprobs: list[float]
-            list of correct-token logprobs for the zero-shot prompts, without intervention
-        correct_logprobs_intervention: list[float]
-            list of correct-token logprobs for the zero-shot prompts, with h-intervention
+        correct_logprobs: Tensor
+            correct-token logprobs for the zero-shot prompts, without intervention
+        correct_logprobs_intervention: Tensor
+            correct-token logprobs for the zero-shot prompts, with h-intervention
     """
     correct_completion_ids = [toks[0] for toks in tokenizer(zero_shot_dataset.completions)["input_ids"]]
 
@@ -588,7 +594,8 @@ def calculate_h_and_intervene_logprobs(
 
     with model.trace(remote=REMOTE) as tracer:
         with tracer.invoke(prompts):
-            h_vec = model.transformer.h[layer].output[0][:, -1].mean(dim=0)
+            out = model.transformer.h[layer].output
+            h_vec = (out[0] if isinstance(out, tuple) else out)[:, -1].mean(dim=0)
 
         with tracer.invoke(zero_shot_prompts):
             clean_logprobs = model.lm_head.output.log_softmax(dim=-1)[
@@ -596,7 +603,8 @@ def calculate_h_and_intervene_logprobs(
             ].save()
 
         with tracer.invoke(zero_shot_prompts):
-            hidden = model.transformer.h[layer].output[0]
+            out = model.transformer.h[layer].output
+            hidden = out[0] if isinstance(out, tuple) else out
             hidden[:, -1] += h_vec
             intervene_logprobs = model.lm_head.output.log_softmax(dim=-1)[
                 range(N), -1, correct_completion_ids
@@ -608,8 +616,8 @@ def calculate_h_and_intervene_logprobs(
 
 def display_model_logprobs_on_h_intervention(
     dataset: ICLDataset,
-    correct_logprobs_zero_shot: list[float],
-    correct_logprobs_intervention: list[float],
+    correct_logprobs_zero_shot: Float[Tensor, " n_prompts"] | list[float],
+    correct_logprobs_intervention: Float[Tensor, " n_prompts"] | list[float],
     num_to_display: int = 20,
 ) -> None:
     table = Table(
@@ -652,7 +660,7 @@ if MAIN:
 def calculate_fn_vectors_and_intervene(
     model: LanguageModel,
     dataset: ICLDataset,
-    layers: list[int] | None = None,
+    layers: list[int] | range | None = None,
 ) -> Float[Tensor, "layers heads"]:
     """
     Returns a tensor of shape (layers, heads), containing the CIE for each head.
@@ -737,8 +745,10 @@ if MAIN:
     def batch_process_layers(n_layers, batch_size):
         for i in range(0, n_layers, batch_size):
             yield range(n_layers)[i : i + batch_size]
-    
-    
+
+# %%
+
+if MAIN:
     results = t.empty((0, N_HEADS), device=device)
     
     # If this fails to run, you should reduce the batch size so the forward passes are split up more, or
@@ -859,7 +869,8 @@ def intervene_with_fn_vector(
             # Intervene on every generation step (same pattern as the multi-token generation examples above). A save
             # placed after a `for _ in tracer.all():` block doesn't come back from remote execution on nnsight 0.8
             for step in tracer.iter[:n_tokens]:
-                hidden = model.transformer.h[layer].output[0]
+                out = model.transformer.h[layer].output
+                hidden = out[0] if isinstance(out, tuple) else out
                 hidden[:, -1] += fn_vector.to(hidden.device)
             tokens_intervention = model.generator.output.save()
 

@@ -15,6 +15,8 @@
 #   pr-<N>/chapterX_.../exercises/**/*.ipynb     the notebooks it regenerated
 #   pr-<N>/chapterX_.../exercises/**/*.py        the exercise files it changes
 #   pr-<N>/arena_lib/*.py                        the arena_lib modules it changes
+#   pr-<N>/requirements.txt,                     its package versions and the packages each day imports, if
+#     arena_lib/day_packages.generated.json      they differ from main's (the Colab overlay installs from them)
 #
 # and the website (arena-heroku) renders /pr-preview/pr-<N>/... from it, with
 # the pages' Colab links pointing at those notebooks. Each notebook is
@@ -45,6 +47,7 @@ MAX_BYTES=$((5 * 1024 * 1024))
 PAGE_RE='^chapter[A-Za-z0-9_]+/instructions/pages/[^/]+\.md$'
 EXERCISE_RE='^chapter[A-Za-z0-9_]+/exercises/([^/]+/)*[^/]+\.(py|ipynb)$'
 ARENA_LIB_RE='^arena_lib/[A-Za-z0-9_]+\.py$'   # top-level modules only (no tests); listed with the exercise files
+PACKAGES_RE='^(requirements\.txt|arena_lib/day_packages\.generated\.json)$'   # also listed with the exercise files
 
 # Arguments as a JSON array of strings; jq does the quoting.
 json_array() {
@@ -103,12 +106,13 @@ case "$ACTION" in
     TITLE="${5:-}"
     mkdir -p "$DIR"
     pages=()
+    copied_notebooks=()
     notebooks=()
     exercise_files=()
     while IFS= read -r -d '' file; do
       rel="${file#"$PAGES_DIR"/}"
       if [[ "$rel" =~ $PAGE_RE ]]; then kind=page
-      elif [[ "$rel" =~ $EXERCISE_RE || "$rel" =~ $ARENA_LIB_RE ]]; then kind=exercise
+      elif [[ "$rel" =~ $EXERCISE_RE || "$rel" =~ $ARENA_LIB_RE || "$rel" =~ $PACKAGES_RE ]]; then kind=exercise
       else echo "skipping unexpected file: $rel"; continue; fi
       if [ "$(stat -c %s "$file")" -gt "$MAX_BYTES" ]; then echo "skipping oversized file: $rel"; continue; fi
       mkdir -p "$DIR/$(dirname "$rel")"
@@ -118,16 +122,23 @@ case "$ACTION" in
         continue
       fi
       if [[ "$rel" == *.ipynb ]]; then
-        if ! python3 "$SCRIPTS/preview-notebook.py" "$DIR/$rel" "$PR" "$HEAD_SHA" "$REPO" "$BRANCH"; then
-          echo "skipping unreadable notebook: $rel"
-          rm -f "$DIR/$rel"
-          continue
-        fi
-        notebooks+=("$rel")
+        copied_notebooks+=("$rel")
       else
         exercise_files+=("$rel")
       fi
-    done < <(find "$PAGES_DIR" -type f ! -type l \( -name '*.md' -o -name '*.py' -o -name '*.ipynb' \) -print0 | sort -z)
+    done < <(find "$PAGES_DIR" -type f ! -type l \( -name '*.md' -o -name '*.py' -o -name '*.ipynb' -o -name '*.txt' -o -name '*.json' \) -print0 | sort -z)
+    # Once everything is copied: a notebook's preview copy depends on whether
+    # the PR publishes its own arena_lib/__init__.py (see preview-notebook.py).
+    own_init=()
+    if [ -f "$DIR/arena_lib/__init__.py" ]; then own_init=(--own-arena-lib-init); fi
+    for rel in ${copied_notebooks[@]+"${copied_notebooks[@]}"}; do
+      if ! python3 "$SCRIPTS/preview-notebook.py" "$DIR/$rel" "$PR" "$HEAD_SHA" "$REPO" "$BRANCH" ${own_init[@]+"${own_init[@]}"}; then
+        echo "skipping unreadable notebook: $rel"
+        rm -f "$DIR/$rel"
+        continue
+      fi
+      notebooks+=("$rel")
+    done
     if [ "${#pages[@]}" -eq 0 ]; then
       # Notebooks and exercise files are only reachable through a page's links.
       echo "no website pages in the artifact — removing any earlier preview instead"

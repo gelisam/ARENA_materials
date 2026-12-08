@@ -134,12 +134,30 @@ So the notebooks and exercise files are published next to the pages:
   published notebook.
 - The top-level `arena_lib/*.py` modules a PR commits travel with the exercise
   files (they are listed in `exercise_files` too), and the overlay cell copies
-  them over main's. One limit: a change to `arena_lib/__init__.py` does not
-  take effect in a preview, because the setup cell has already imported and
-  run main's copy by the time the overlay cell runs.
+  them over main's. `arena_lib/__init__.py` is the exception: the notebook
+  fetches and imports it before the setup cell, so by the time the overlay
+  cell runs it is too late to replace. When a PR changes it,
+  `preview-notebook.py` instead points that fetch at the PR's copy
+  (`pr-<N>/arena_lib/__init__.py`), so the PR's `setup` is what runs, and
+  adds a cell before the setup cell that fetches the PR's other `arena_lib`
+  modules next to it: `setup` downloads main's `arena_lib`, which would not
+  have a module the PR adds and its `setup` imports.
+
+- The setup cell also installs the day's packages, at the versions in
+  `main`'s `requirements.txt` (which packages a day needs comes from `main`'s
+  `arena_lib/day_packages.generated.json`). So a PR that changes versions, such
+  as a new `transformer_lens` pin, would otherwise preview against `main`'s
+  packages. `check-master.yml` regenerates the day -> packages list from the
+  PR's imports, and publishes both files when they differ from `main`'s (only
+  these two paths; they're listed with the exercise files). The overlay cell
+  copies them over `main`'s and calls `arena_lib`'s own installer for the
+  notebook's day (read from its `arena_lib.setup("<day>")` call). That installs
+  only the packages whose installed version doesn't satisfy the PR's line. They
+  were installed once already at `main`'s versions, which costs a little time,
+  but nothing has imported them yet when the overlay cell reinstalls them.
 
 The master files and the notebooks on `main` are not involved: the setup cell
-is not edited, and the extra cells exist only in the copies on `pr-preview`.
+is not edited (only the URL in the fetch cell before it, as above), and the extra cells exist only in the copies on `pr-preview`.
 The overlay cell does nothing outside Colab, where the exercise files are the
 user's own checkout.
 

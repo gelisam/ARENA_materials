@@ -277,7 +277,7 @@ For each bracket sequence, our (important) output is a vector of two values: `(l
 
 ### Masking padding tokens
 
-The image on the top-right is actually slightly incomplete. It doesn't show how our model handles sequences of differing lengths. After all, during training we need to have all sequences be of the same length so we can batch them together in a single tensor. The model manages this via two new tokens: the end token and the padding token.
+The image above is slightly incomplete. It doesn't show how our model handles sequences of differing lengths. After all, during training we need to have all sequences be of the same length so we can batch them together in a single tensor. The model manages this via two new tokens: the end token and the padding token.
 
 The end token goes at the end of every bracket sequence, and then we add padding tokens to the end until the sequence is up to some fixed length. For instance, this model was trained on bracket sequences of up to length 40, so if we wanted to classify the bracket string `(())` then we would pad it to the length-42 sequence:
 
@@ -518,7 +518,7 @@ r'''
 # ! TAGS: []
 
 r'''
-You are encouraged to look at the code for `BracketsDataset` (scroll up to the setup code at the top - but make sure to not look too closely at the solutions!) to see what methods and properties the `data` object has.
+You are encouraged to look at the code for `BracketsDataset` (in `part51_balanced_bracket_classifier/brackets_datasets.py`) to see what methods and properties the `data` object has.
 '''
 
 # ! CELL TYPE: markdown
@@ -577,8 +577,8 @@ The most striking feature is that all bracket strings have even length. We const
 
 The algorithm might look like:
 
-- QK circuit causes head to attend from seqpos=0 to the largest non-masked sequence position (e.g. we could have the key-query dot products of positional embeddings `q[0] @ k[i]` be a decreasing function of `i = 0, 1, 2, ...`)
-- OV circuit maps the parity component of positional embeddings to a prediction, i.e. all odd positions would be mapped to an "unbalanced" prediction, and even positions to a "balanced" prediction
+- QK circuit causes head to attend from seqpos=0 to the largest non-masked sequence position (e.g. we could have the key-query dot products of positional embeddings `q[0] @ k[i]` be an increasing function of `i = 0, 1, 2, ...`)
+- OV circuit maps the parity component of positional embeddings to a prediction, i.e. all even positions would be mapped to an "unbalanced" prediction, and odd positions to a "balanced" prediction
 
 As an extra exercise, can you construct such a head by hand?
 
@@ -688,8 +688,8 @@ r'''
 ### Exercise - handwritten solution (for loop)
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You shouldn't spend more than ~10 minutes on this exercise.
 > This exercise and the next one should both be relatively easy (especially if you've already solved this problem on LeetCode before!), and they're very important for the rest of the exercises.
@@ -739,8 +739,8 @@ r'''
 ### Exercise - handwritten solution (vectorized)
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You shouldn't spend more than ~10 minutes on this exercise.
 > ```
@@ -925,8 +925,8 @@ r'''
 ### Exercise - get the `post_final_ln_dir`
 
 > ```yaml
-> Difficulty: 🔴⚪⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 1
+> Importance: 3
 > 
 > You shouldn't spend more than ~5 minutes on this exercise.
 > ```
@@ -966,8 +966,8 @@ We want to find the unbalanced direction before the final layer norm, since this
 
 With a linear approximation to LayerNorm, which I'll use the matrix `L_final` for, we can translate "What is the dot product of the output of the LayerNorm with the unbalanced-vector?" to a question about the input to the LN. We simply write:
 
-<pre style="white-space:pre;overflow-x:auto;line-height:normal;font-family:Menlo,'DejaVu Sans Mono',consolas,'Courier New',monospace">final_ln_output[0, :] = final_ln(x_linear[0, :])
-                      = L_final @ x_linear[0, :]</pre>
+<pre style="white-space:pre;overflow-x:auto;line-height:normal;font-family:Menlo,'DejaVu Sans Mono',consolas,'Courier New',monospace">final_ln_output[0, :] = final_ln(x_2[0, :])
+                      = L_final @ x_2[0, :]</pre>
 
 <details>
 <summary>An aside on layernorm</summary>
@@ -999,8 +999,8 @@ r'''
 ### Exercise - get the `pre_final_ln_dir`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 4
+> Importance: 3
 > 
 > You shouldn't spend more than 20-30 minutes on the following exercises.
 > ```
@@ -1024,7 +1024,9 @@ Note, we have the `seq_pos` argument because sometimes we'll want to fit the reg
 # ! TAGS: []
 
 # HIDE
-def get_activations(model: HookedTransformer, toks: Int[Tensor, "batch seq"], names: list[str]) -> ActivationCache:
+def get_activations(
+    model: HookedTransformer, toks: Int[Tensor, "batch seq"], names: str | list[str]
+) -> ActivationCache:
     """Uses hooks to return activations from the model, in the form of an ActivationCache."""
     names_list = [names] if isinstance(names, str) else names
     _, cache = model.run_with_cache(
@@ -1197,8 +1199,8 @@ r'''
 ### Exercise - breaking down the residual stream by component
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You shouldn't spend more than 15-20 minutes on this exercise.
 > It isn't very conceptually important; the hardest part is getting all the right activation names & rearranging / stacking the tensors in the correct way.
@@ -1324,8 +1326,8 @@ r'''
 ### Exercise - compute output in unbalanced direction for each component
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 2
+> Importance: 4
 > 
 > You shouldn't spend more than 10-15 minutes on this exercise.
 > 
@@ -1436,8 +1438,8 @@ r'''
 ### Exercise - classify bracket strings by failure type
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You shouldn't spend more than 15-20 minutes on this exercise.
 > These exercises should be pretty straightforward; you'll be able to use much of your code from previous exercises.
@@ -1647,8 +1649,8 @@ r'''
 ### Exercise - get attention probabilities
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > 
 > You shouldn't spend more than 5-10 minutes on this exercise.
 > This exercise just involves the `get_activations` helper func, and some indexing.
@@ -1744,8 +1746,8 @@ r'''
 ### Exercise - calculate the pre-head 2.0 unbalanced direction
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You shouldn't spend more than 15-20 minutes on these exercises.
 > The second function should be conceptually similar to `get_pre_final_ln_dir` from earlier.
@@ -1806,8 +1808,8 @@ r'''
 ### Exercise - compute component magnitudes
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You shouldn't spend more than 10-15 minutes on these exercises.
 > This exercise should be somewhat similar to the last time you computed component magnitudes.
@@ -1954,8 +1956,8 @@ r'''
 ### Exercise - get output by neuron
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 4
+> Importance: 4
 > 
 > You shouldn't spend more than 25-35 minutes on these exercises.
 > It's important to understand exactly what the MLP is doing, and how to work with it.
@@ -2064,8 +2066,8 @@ r'''
 ### Exercise - implement the same function, using less memory
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵⚪⚪⚪⚪
+> Difficulty: 3
+> Importance: 1
 > 
 > You shouldn't spend more than 10-15 minutes on this exercise.
 > Understanding the solution is more important than doing this exercise, so you should look at the solution rather than doing the exercise if you feel like it.
@@ -2236,8 +2238,8 @@ r'''
 ### Exercise - extracting queries and keys using hooks
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > 
 > You shouldn't spend more than ~15 minutes on this exercise.
 > Again, this exercise just involves using your `get_activations` function.
@@ -2288,7 +2290,7 @@ Now, we'll introduce the valuable tool of **activation patching**. This was popu
 
 The setup of activation patching is to take two runs of the model on two different inputs, the clean run and the corrupted run. The clean run outputs the correct answer and the corrupted run does not. The key idea is that we give the model the corrupted input, but then **intervene** on a specific activation and **patch** in the corresponding activation from the clean run (i.e. replace the corrupted activation with the clean activation), and then continue the run.
 
-One of the common use-cases for activation patching is to compare the model's performance in clean vs patched runs. If the performance degrades with patching, this is a strong signal that the place you patched in is important for the model's computation. The ability to localise is a key move in mechanistic interpretability - if the computation is diffuse and spread across the entire model, it is likely much harder to form a clean mechanistic story for what's going on. But if we can identify precisely which parts of the model matter, we can then zoom in and determine what they represent and how they connect up with each other, and ultimately reverse engineer the underlying circuit that they represent.
+One of the common use-cases for activation patching is to compare the model's performance in corrupted vs patched runs. If patching restores the performance, this is a strong signal that the place you patched in is important for the model's computation. The ability to localise is a key move in mechanistic interpretability - if the computation is diffuse and spread across the entire model, it is likely much harder to form a clean mechanistic story for what's going on. But if we can identify precisely which parts of the model matter, we can then zoom in and determine what they represent and how they connect up with each other, and ultimately reverse engineer the underlying circuit that they represent.
 
 However, here our activation patching serves a much simpler purpose - we'll be patching at the **query vectors** of head `0.0` with values from a sequence of all left-parens, and at the **key vectors** with the average values from all left and all right parens. This allows us to get a sense for the average attention patterns paid by left-brackets to the rest of the sequence.
 
@@ -2387,7 +2389,7 @@ We are most interested in the attention pattern at query position 1, because thi
 
 (Note - we've chosen to focus on the scenario when the first paren is an open paren, because the model actually deals with bracket strings that open with a right paren slightly differently - these are obviously unbalanced, so a complicated mechanism is unnecessary.)
 
-Let's plot a bar chart of the attention probability paid by the open-paren query at position 1 to all the other positions. Here, rather than patching in both the key and query from artificial sequences, we're running the model on our entire dataset and patching in an artificial value for just the query (all open parens). Both methods are reasonable here, since we're just looking for a general sense of how our query vector at position 1 behaves when it's an open paren.
+Let's plot a bar chart of the attention probability paid by the open-paren query at position 1 to all the other positions. Here, rather than patching in both the key and query from artificial sequences, we're running the model on the balanced length-40 sequences in our dataset and patching in an artificial value for just the query (all open parens). Both methods are reasonable here, since we're just looking for a general sense of how our query vector at position 1 behaves when it's an open paren.
 '''
 
 # ! CELL TYPE: code
@@ -2551,8 +2553,8 @@ r'''
 ### Exercise - validate the hypothesis
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 3
+> Importance: 2
 > 
 > You shouldn't spend more than 10-15 minutes on this exercise.
 > If you understand what the vectors represent, these exercises should be pretty straightforward.
@@ -2622,8 +2624,8 @@ r'''
 ### Exercise - cosine similarity of input directions (optional)
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵⚪⚪⚪⚪
+> Difficulty: 2
+> Importance: 1
 > 
 > You shouldn't spend more than 10-15 minutes on this exercise.
 > ```
@@ -2835,10 +2837,12 @@ adversarial_examples.append(
 )
 # END SOLUTION
 
+# HIDE
 m = max(len(ex) for ex in adversarial_examples)
 toks = tokenizer.tokenize(adversarial_examples)
 probs = model(toks)[:, 0].softmax(-1)[:, 1]
 print("\n".join([f"{ex:{m}} -> {p:.4%} balanced confidence" for (ex, p) in zip(adversarial_examples, probs)]))
+# END HIDE
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []

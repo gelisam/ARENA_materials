@@ -1,5 +1,5 @@
 import os
-os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")  # BraxEnvs imports JAX lazily; don't pre-grab all GPU memory
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")  # JaxAtariEnvs uses JAX: don't let it pre-grab most of the GPU's memory (must be set before JAX is first imported)
 
 import gymnasium as gym
 from gpu_env import CartPole, MountainCar, track_episode_stats
@@ -34,10 +34,9 @@ def make_envs(env_id: str, num_envs: int, seed: int, device: str | t.device):
 
 
 # ======================================================================================
-# Accelerated GPU environments for the bonus material (Atari via EnvPool, MuJoCo via Brax),
-# plus an environment-agnostic 4x4 grid-video renderer. All envs expose the same gym-style
-# reset()/step() interface as gpu_env.CartPole but return GPU tensors, so PPO never leaves
-# the GPU.
+# Accelerated environments for the bonus material (Atari and MuJoCo, both via EnvPool's C++
+# simulators), plus an environment-agnostic 4x4 grid-video renderer. All envs expose the same
+# gym-style reset()/step() interface as gpu_env.CartPole and return tensors on the training device.
 # ======================================================================================
 import math
 from collections import deque
@@ -116,10 +115,162 @@ class AtariEnvs:
             pass
 
 
-# ---- MuJoCo (Brax, GPU physics) ------------------------------------------------------
+# ---- Atari on the GPU (JAXAtari) -------------------------------------------------------
+_JAXATARI_GAMES = {"ALE/Breakout-v5": "breakout", "ALE/Pong-v5": "pong"}
+
+
+def _ensure_jaxatari_sprites():
+    """JAXAtari draws its frames from sprite images extracted from the Atari ROMs, which aren't in the
+    pip package: the first time, download them (~1 MB) to ~/.local/share/jaxtari. JAXAtari asks you
+    to confirm you own the original ROMs; we answer for you, on the same basis as the ROMs bundled
+    with ale-py and EnvPool, which the rest of the course already uses."""
+    os.environ.setdefault("JAXTARI_AUTO_UPDATE_SPRITES", "1")  # never stop at an "update sprites?" prompt
+    from jaxtari.paths import ownership_or_alt_markers_present
+
+    if not ownership_or_alt_markers_present():
+        from jaxtari.install_sprites import download_and_extract
+
+        download_and_extract(accepted_ownership=True)
+
+
+class JaxAtariEnvs:
+    """Atari games simulated on the GPU by [JAXAtari](https://github.com/k4ntz/JAXAtari): JAX
+    reimplementations of the Atari 2600 games (not an emulator), thousands of which step in parallel
+    inside one compiled JAX function. Same interface and preprocessing as `AtariEnvs`: (4, 84, 84)
+    stacks of grayscale frames scaled to [0, 1], 4 frames per step (max-pooled over the last 2), up to
+    30 no-ops and a FIRE at the start of each game, a life loss counts as `terminated`, and the reward
+    is sign-clipped. Frames reach torch zero-copy via DLPack, so nothing goes through the CPU.
+
+    The progress bar / wandb episode stats report whole games and their real (unclipped) score,
+    rather than AtariEnvs' per-life clipped returns.
+
+    Videos show the game as a person sees it (full-colour 210x160 Atari frames), not the network's
+    84x84 grayscale view: every step keeps the (tiny) game states of the first `video_envs` envs in a
+    rolling buffer of the last `video_buffer_len` steps, on the GPU, and `render_recent_grid_html`
+    draws them in colour only when a video is wanted."""
+
+    def __init__(self, env_id: str, num_envs: int, seed: int = 0, device: str | t.device = device):
+        import jax
+        import jaxtari
+        from jaxtari.wrappers import AtariWrapper, PixelObsWrapper
+
+        if env_id not in _JAXATARI_GAMES:
+            raise ValueError(f"JaxAtariEnvs supports {list(_JAXATARI_GAMES)}, not {env_id!r} (use AtariEnvs)")
+        _ensure_jaxatari_sprites()
+        self._jax = jax
+        self.env_id, self.num_envs, self.device = env_id, num_envs, t.device(device)
+        self._game = jaxtari.make(_JAXATARI_GAMES[env_id])
+        self._env = PixelObsWrapper(
+            AtariWrapper(self._game, sticky_actions=0.0, episodic_life=True, first_fire=True, noop_max=30),
+            do_pixel_resize=True, pixel_resize_shape=(84, 84), grayscale=True, frame_stack_size=4, frame_skip=4,
+            max_pooling=True, clip_reward=True,
+        )
+        self.single_observation_space = gym.spaces.Box(0.0, 1.0, (4, 84, 84), np.float32)
+        self.single_action_space = gym.spaces.Discrete(int(self._env.action_space().n))
+        self._key = jax.random.PRNGKey(seed)
+        self._reset_fn = jax.jit(jax.vmap(self._env.reset))
+        self._step_fn = jax.jit(jax.vmap(self._env.step))
+        self._render_fn = jax.jit(jax.vmap(self._game.render))
+        self._state = None
+        self._score = t.zeros(num_envs, device=self.device)  # real (unclipped) score of each env's current game
+        self.video_envs, self.video_buffer_len = min(4, num_envs), 250
+        self._buf = None     # ring buffer of game states, (video_buffer_len, video_envs, ...) per leaf; allocated on first use
+        self._buf_dones = t.zeros(self.video_buffer_len, self.video_envs, dtype=t.bool, device=self.device)
+        self._n_recorded = 0  # total steps written since reset(); the ring's write position is _n_recorded % video_buffer_len
+
+        def write(buf, env_state, i):  # one fused in-place (donated) update per step instead of ~16 slice dispatches
+            return jax.tree.map(lambda b, x: b.at[i].set(x[:self.video_envs]), buf, env_state)
+        self._write_fn = jax.jit(write, donate_argnums=0)
+
+    def set_video_buffer_len(self, n):
+        """Change how many of the most recent steps `render_recent_grid_html` can show (drops what's recorded)."""
+        self.video_buffer_len, self._buf, self._n_recorded = n, None, 0
+        self._buf_dones = t.zeros(n, self.video_envs, dtype=t.bool, device=self.device)
+
+    def _obs(self, frames):
+        return t.from_dlpack(frames)[..., 0].to(self.device).float() / 255.0  # (N, 4, 84, 84, 1) uint8 -> (N, 4, 84, 84)
+
+    def _record_frames(self, dones):
+        """Remember the game states of the first `video_envs` envs (and which of them just ended)."""
+        env_state = self._state.atari_state.env_state
+        if self._buf is None:
+            L, k = self.video_buffer_len, self.video_envs
+            self._buf = self._jax.tree.map(lambda x: self._jax.numpy.zeros((L, k, *x.shape[1:]), x.dtype), env_state)
+        i = self._n_recorded % self.video_buffer_len
+        self._buf = self._write_fn(self._buf, env_state, np.int32(i))
+        self._buf_dones[i] = dones[:self.video_envs]
+        self._n_recorded += 1
+
+    def reset(self):
+        self._key, sub = self._jax.random.split(self._key)
+        frames, self._state = self._reset_fn(self._jax.random.split(sub, self.num_envs))
+        self._score.zero_()
+        self._n_recorded = 0
+        self._record_frames(t.zeros(self.video_envs, dtype=t.bool, device=self.device))
+        return self._obs(frames), {}
+
+    def step(self, actions):
+        a = self._jax.numpy.from_dlpack(actions.to(t.int32).contiguous())
+        frames, self._state, reward, terminated, truncated, info = self._step_fn(self._state, a)
+        to = lambda x: t.from_dlpack(x).to(self.device)
+        reward, terminated, truncated = to(reward).float(), to(terminated).bool(), to(truncated).bool()
+        game_over, game_reward = to(info["env_done"]).bool() | truncated, to(info["env_reward"]).float()
+        obs = self._obs(frames)
+        # Episode stats per whole game, with the real score (the env itself already reset finished games)
+        infos = track_episode_stats(self, game_reward, game_over & ~truncated, truncated)
+        # gpu_env.CartPole-style contract used by the DQN agent: the observation an env ended on. The env
+        # auto-resets inside `step`, so on a game-over step this is already the next game's first frame.
+        infos["final_observation"] = obs
+        self._record_frames((terminated | truncated)[: self.video_envs])
+        return obs, reward, terminated, truncated, infos
+
+    def render_recent_grid_html(self, rows=2, cols=2, flash_frames=4):
+        """Video of the last `video_buffer_len` steps of the first rows*cols games, in full colour at the
+        Atari's native 210x160 (one frame per env step, i.e. every 4th Atari frame: 15 fps), tiled into a
+        grid; a cell flashes red when that env loses a life or its game ends. Costs no extra env steps."""
+        if self._n_recorded == 0:
+            raise RuntimeError("render_recent_grid_html: no steps recorded yet - call reset() / step() first")
+        T = min(self._n_recorded, self.video_buffer_len)
+        order = (self._n_recorded - T + np.arange(T)) % self.video_buffer_len  # ring positions, oldest step first
+        states = self._jax.tree.map(lambda b: b[order].reshape(T * self.video_envs, *b.shape[2:]), self._buf)
+        frames = np.asarray(self._render_fn(states))  # (T * k, 210, 160, 3), one batched render on the GPU
+        frames = frames.reshape(T, self.video_envs, *frames.shape[1:]).swapaxes(0, 1)  # (k, T, 210, 160, 3)
+        dones = self._buf_dones[t.as_tensor(order, device=self.device)].T.cpu().numpy()  # (k, T)
+        k, T, H, W, _ = frames.shape
+        grid = np.zeros((T, rows * H, cols * W, 3), np.uint8)
+        for i in range(min(k, rows * cols)):
+            cell = frames[i].copy()
+            for ti in np.nonzero(dones[i])[0]:
+                cell[ti:ti + flash_frames] = cell[ti:ti + flash_frames] // 2 + np.array([128, 32, 32], np.uint8)
+            r, c = divmod(i, cols)
+            grid[:, r * H:(r + 1) * H, c * W:(c + 1) * W] = cell
+        return frames_to_video_html(grid, fps=15, width=2 * cols * W)
+
+    def draw(self, o, canvas, ox, oy, w, h):
+        """Grid renderer: same as AtariEnvs.draw (the most recent grayscale frame of the stack)."""
+        AtariEnvs.draw(self, o, canvas, ox, oy, w, h)
+
+    def close(self):
+        pass
+
+
+def make_atari_envs(env_id: str, num_envs: int, seed: int = 0, device: str | t.device = device):
+    """The env our PPO trainer builds for `mode="atari"`: JAXAtari on the GPU for the games it covers
+    (Breakout, Pong) when there's a CUDA GPU and jaxtari is installed, EnvPool's CPU emulators otherwise."""
+    if env_id in _JAXATARI_GAMES and t.cuda.is_available():
+        try:
+            import jaxtari  # noqa: F401
+        except ImportError:
+            print("jaxtari isn't installed, so Atari runs on EnvPool's CPU emulators: expect it to be much slower")
+        else:
+            return JaxAtariEnvs(env_id, num_envs, seed=seed, device=device)
+    return AtariEnvs(env_id, num_envs, seed=seed, device=device)
+
+
+# ---- MuJoCo (EnvPool, CPU physics) ---------------------------------------------------
 class _RunningMeanStd:
-    """Welford running mean/var for observation normalisation (essential for MuJoCo PPO;
-    Brax has no equivalent of gym's NormalizeObservation wrapper, so we do it here)."""
+    """Welford running mean/var for observation normalisation (essential for MuJoCo PPO; this is
+    what gym's NormalizeObservation wrapper does, which EnvPool doesn't apply for us)."""
 
     def __init__(self, shape):
         self.mean = t.zeros(shape, device=device)
@@ -127,8 +278,7 @@ class _RunningMeanStd:
         self.count = 1e-4
 
     def _follow(self, x):
-        # Live on whatever device the observations arrive on (Brax's dlpack tensors land on JAX's device,
-        # which is the CPU under JAX_PLATFORMS=cpu even when torch has a GPU).
+        # Live on whatever device the observations are on (the env's `device`, which can differ from the default)
         if self.mean.device != x.device:
             self.mean, self.var = self.mean.to(x.device), self.var.to(x.device)
 
@@ -146,122 +296,151 @@ class _RunningMeanStd:
         return ((x - self.mean) / (self.var + 1e-8).sqrt()).clamp(-10.0, 10.0)
 
 
-_BRAX_ENV_IDS = {
-    "Hopper-v4": "hopper", "Humanoid-v4": "humanoid", "HalfCheetah-v4": "halfcheetah",
-    "Ant-v4": "ant", "Walker2d-v4": "walker2d", "InvertedDoublePendulum-v4": "inverted_double_pendulum",
-    "InvertedPendulum-v4": "inverted_pendulum",
-}
+class MujocoEnvs:
+    """Gymnasium's MuJoCo tasks (`Hopper-v4`, `Humanoid-v4`, ...) stepped by EnvPool: many C++ MuJoCo
+    simulations in parallel on the CPU, wrapped to the CartPole-style tensor interface (reset()/step()
+    take and return tensors on `device`). Same physics, rewards and termination rules as `gym.make(env_id)`.
 
+    On top of the raw env this does what gym's MuJoCo wrappers would: clips actions to [-1, 1] and
+    rescales them to the env's own action range (e.g. [-0.4, 0.4] for Humanoid), and normalises
+    observations with a running mean/std. `terminated` is the true fall termination only
+    (time-limit truncation is reported separately and is NOT treated as terminal, so GAE bootstraps
+    across it - the correct behaviour). Finished envs are reset within the same `step` call, so the
+    returned observation is already the first one of the next episode (like gpu_env.CartPole).
 
-class BraxEnvs:
-    """Brax MuJoCo-style envs (physics on the GPU in JAX) wrapped to the CartPole-style GPU-tensor
-    interface, bridged JAX<->torch zero-copy via dlpack. Carries the observation normalisation that
-    gym's MuJoCo wrappers provided (and Brax lacks). `terminated` is the true fall
-    termination only (time-limit truncation is reported separately and is NOT treated as terminal,
-    so GAE bootstraps across it — the correct behaviour)."""
+    Why the CPU: these bodies are tiny (Hopper has 6 joint coordinates), so with the ~64 envs we train
+    on, the C++ simulator steps faster than a GPU physics engine would, and the GPU is left to the
+    networks. GPU physics only pays off with thousands of envs."""
 
-    def __init__(self, env_id: str, num_envs: int, seed: int = 0, backend: str = "positional",
-                 episode_length: int = 1000, device: str | t.device | None = None):
-        # Observations arrive from JAX via dlpack on whatever device JAX runs on (GPU, or CPU with
-        # JAX_PLATFORMS=cpu); `device` moves them elsewhere if given. `_native` is where JAX's tensors land.
-        self.device = t.device(device) if device is not None else None
-        self._native = None
-        import jax
-        from brax import envs as brax_envs
-        from brax.envs.wrappers import training as brax_training
-        self._jax = jax
+    def __init__(self, env_id: str, num_envs: int, seed: int = 0, device: str | t.device = device,
+                 num_threads: int | None = None):
+        import envpool
+        import mujoco
 
-        name = _BRAX_ENV_IDS.get(env_id, env_id)
-        base = brax_envs.get_environment(name, backend=backend)
-        env = brax_training.EpisodeWrapper(base, episode_length=episode_length, action_repeat=1)
-        self._env = brax_training.VmapWrapper(env)
-        self.num_envs = num_envs
-        self.obs_dim = int(base.observation_size)
-        self.action_dim = int(base.action_size)
+        self.device = t.device(device)
+        if num_threads is None:
+            # Same thread choice as AtariEnvs (see the comment there): one per usable core, at least 8, at most 16.
+            try:
+                n_cpus = len(os.sched_getaffinity(0))  # usable cores (respects taskset / cgroup cpusets); Linux only
+            except AttributeError:
+                n_cpus = os.cpu_count() or 8  # macOS / Windows
+            num_threads = min(num_envs, max(8, min(n_cpus, 16)))
+        self.envs = envpool.make(env_id, env_type="gymnasium", num_envs=num_envs, seed=seed, num_threads=num_threads)
+        self.env_id, self.num_envs = env_id, num_envs
+        self.obs_dim = int(self.envs.observation_space.shape[0])
+        self.action_dim = int(self.envs.action_space.shape[0])
         self.single_observation_space = gym.spaces.Box(-np.inf, np.inf, (self.obs_dim,), np.float32)
         self.single_action_space = gym.spaces.Box(-1.0, 1.0, (self.action_dim,), np.float32)
-        self._key = jax.random.PRNGKey(seed)
-        self._reset = jax.jit(self._env.reset)
-        self._step = jax.jit(self._step_autoreset)
-        self._state = None
+        self._action_low = np.asarray(self.envs.action_space.low, np.float32)
+        self._action_high = np.asarray(self.envs.action_space.high, np.float32)
         self.obs_rms = _RunningMeanStd((self.obs_dim,))
-        # Rolling buffer of the last `video_buffer_len` steps' poses (q, qd, body positions, done) for the
-        # first `video_envs` envs, filled in `step` at ~no cost (JAX slices, no host sync). This is what
-        # the live 2x2 training video renders (see `render_recent_grid_html`): no extra env steps needed.
+
+        # A MuJoCo model of the same robot (gymnasium ships the XML files EnvPool uses), for rendering only:
+        # we never step it, just place it in the poses EnvPool's simulation reports.
+        config = dict(self.envs.config)
+        xml = os.path.join(os.path.dirname(gym.__file__), "envs", "mujoco", "assets", config["xml_file"])
+        self.mj_model = mujoco.MjModel.from_xml_path(xml)
+        self.dt = config["frame_skip"] * self.mj_model.opt.timestep  # seconds of simulated time per env step
+        self._excludes_position = bool(config.get("exclude_current_positions_from_observation", False))
+        self._last_qpos = None
+        # Rolling buffer of the last `video_buffer_len` steps' poses (joint positions `qpos`) for the first
+        # `video_envs` envs, filled in `step` at ~no cost. This is what the live 2x2 training video renders
+        # (see `render_recent_grid_html`): no extra env steps needed.
         self.video_envs, self.video_buffer_len = 4, 300
         self._pose_buffer = deque(maxlen=self.video_buffer_len)
         self._warned_no_gl = False
 
-    def _step_autoreset(self, state, action, key):
-        nstate = self._env.step(state, action)
-        done = nstate.done.astype(bool)
-        key, sub = self._jax.random.split(key)
-        rstate = self._env.reset(self._jax.random.split(sub, self.num_envs))
-        sel = lambda a, b: self._jax.numpy.where(done.reshape((-1,) + (1,) * (a.ndim - 1)), a, b)
-        merged = self._jax.tree_util.tree_map(sel, rstate, nstate)
-        return merged, nstate.reward, nstate.done, nstate.info["truncation"], key
+    def _qpos_from_obs(self, raw_obs, info):
+        """Rebuild each env's full pose `qpos` (num_envs, nq), for rendering. Gym's locomotion observations
+        start with qpos minus the root's x (and y) position, which EnvPool reports in `info` instead.
+        Returns None for envs whose observation doesn't contain the pose (e.g. Reacher)."""
+        nq = self.mj_model.nq
+        if self._excludes_position:
+            dropped = [np.asarray(info[k], np.float64) for k in ("x_position", "y_position") if k in info]
+            return np.concatenate([np.stack(dropped, -1), raw_obs[:, : nq - len(dropped)]], -1)
+        if self.env_id.startswith("InvertedDoublePendulum"):  # obs = [cart x, sin(angles), cos(angles), ...]
+            return np.concatenate([raw_obs[:, :1], np.arctan2(raw_obs[:, 1:3], raw_obs[:, 3:5])], -1)
+        if self.env_id.startswith("InvertedPendulum"):  # obs = [qpos, qvel]
+            return raw_obs[:, :nq].astype(np.float64)
+        return None
 
-    def _norm(self, obs, update):
-        if update:
-            self.obs_rms.update(obs)
+    def _obs(self, raw_obs):
+        obs = t.from_numpy(raw_obs).to(self.device)
+        self.obs_rms.update(obs)
         return self.obs_rms.normalize(obs)
 
-    def _out(self, x):
-        return x if self.device is None or x.device == self.device else x.to(self.device)
-
     def reset(self):
-        self._key, sub = self._jax.random.split(self._key)
-        self._state = self._reset(self._jax.random.split(sub, self.num_envs))
-        obs = self._norm(t.from_dlpack(self._state.obs).float(), update=True)
-        self._native = obs.device
-        return self._out(obs), {}
+        raw_obs, info = self.envs.reset()
+        raw_obs = np.asarray(raw_obs, np.float32)
+        self._last_qpos = self._qpos_from_obs(raw_obs, info)
+        return self._obs(raw_obs), {}
 
     def step(self, actions):
-        # Brax's physics state is float32, so actions must be too (a bf16 policy, e.g. under autocast, samples bf16 actions)
-        a = self._jax.numpy.from_dlpack(actions.to(self._native, t.float32).clamp(-1.0, 1.0).contiguous())
-        self._state, reward, done, trunc, self._key = self._step(self._state, a, self._key)
-        ps, k = self._state.pipeline_state, self.video_envs
-        self._pose_buffer.append((ps.q[:k], ps.qd[:k], ps.x.pos[:k], done[:k]))
-        obs = self._norm(t.from_dlpack(self._state.obs).float(), update=True)
-        reward = t.from_dlpack(reward).float()
-        done = t.from_dlpack(done).bool()
-        truncated = t.from_dlpack(trunc).bool()
-        terminated = done & (~truncated)
+        # EnvPool takes a float32 numpy array (a bf16 policy, e.g. under autocast, samples bf16 actions)
+        actions = actions.detach().to("cpu", t.float32).clamp(-1.0, 1.0).numpy()
+        actions = self._action_low + (actions + 1.0) / 2.0 * (self._action_high - self._action_low)  # [-1, 1] -> env's range
+        raw_obs, reward, terminated, truncated, info = self.envs.step(actions)
+        raw_obs = np.array(raw_obs, np.float32)
+        # The pose each env ended this step in (for a finished env: the pose it fell / timed out in)
+        self._last_qpos = self._qpos_from_obs(raw_obs, info)
+        done = terminated | truncated
+        if done.any():
+            # Reset just the finished envs, and hand back their new episodes' first observations
+            reset_obs, reset_info = self.envs.reset(np.nonzero(done)[0].astype(np.int32))
+            raw_obs[reset_info["env_id"]] = reset_obs
+        if self._last_qpos is not None:
+            k = self.video_envs
+            self._pose_buffer.append((self._last_qpos[:k].copy(), done[:k].copy()))
+        to = lambda x: t.as_tensor(x, device=self.device)
+        reward, terminated, truncated = to(reward).float(), to(terminated).bool(), to(truncated).bool()
+        truncated = truncated & ~terminated  # an env that fell on its last allowed step counts as terminated
         infos = track_episode_stats(self, reward, terminated, truncated)
-        return self._out(obs), self._out(reward), self._out(terminated), self._out(truncated), infos
+        return self._obs(raw_obs), reward, terminated, truncated, infos
 
-    def render_xpos(self):
-        """Body (link) positions (num_envs, n_bodies, 3) for the 2D stick-figure grid video (the
-        fallback used by `record_grid_video` and `render_recent_grid_html` when no OpenGL backend is
-        available for real MuJoCo rendering)."""
-        return t.from_dlpack(self._state.pipeline_state.x.pos)
+    def render_xpos(self, n=16):
+        """Body (link) positions (n, n_bodies, 3) of the first `n` envs' current poses, for the 2D
+        stick-figure grid video (the fallback used by `record_grid_video` and `render_recent_grid_html`
+        when no OpenGL backend is available for real MuJoCo rendering)."""
+        return t.from_numpy(self._xpos(self._last_qpos[:n]))
+
+    def _xpos(self, qpos):
+        """(..., nq) poses -> (..., n_bodies, 3) body positions, via MuJoCo forward kinematics."""
+        import mujoco
+
+        data = mujoco.MjData(self.mj_model)
+        flat = qpos.reshape(-1, qpos.shape[-1])
+        out = np.empty((len(flat), self.mj_model.nbody - 1, 3), np.float32)
+        for i, q in enumerate(flat):
+            data.qpos[:] = q
+            mujoco.mj_kinematics(self.mj_model, data)
+            out[i] = data.xpos[1:]  # body 0 is the world
+        return out.reshape(*qpos.shape[:-1], -1, 3)
 
     def render_recent_grid_html(self, rows=2, cols=2, cell_w=256, cell_h=192, stride=2, flash_frames=6):
         """Live training video: the most recent `video_buffer_len` env steps of the first rows*cols envs
-        (recorded for free in `step`, so this costs no env steps - Brax stepping is the slow part on CPU)
-        rendered with the real `mujoco.Renderer` (tracking camera, as in `record_brax_video`) and tiled
-        into a grid; cells flash red on reset. `stride` subsamples frames (every 2nd of dt=0.008 s ->
-        a 62.5 fps clip of the last ~2.4 s). ~2 s to render on CPU. Falls back to the 2D stick-figure
-        grid if no OpenGL backend is available. Returns an IPython HTML element."""
+        (recorded for free in `step`, so this costs no env steps) rendered with the real `mujoco.Renderer`
+        (tracking camera, as in `record_mujoco_video`) and tiled into a grid; cells flash red on reset.
+        `stride` subsamples frames (every 2nd of dt=0.008 s for Hopper -> a 62.5 fps clip of the last
+        ~2.4 s). ~2 s to render on CPU. Falls back to the 2D stick-figure grid if no OpenGL backend is
+        available. Returns an IPython HTML element."""
         if not self._pose_buffer:
             raise RuntimeError("render_recent_grid_html: no steps recorded yet - call step() first")
         buf = list(self._pose_buffer)
-        buf = buf[len(buf) % stride:]                       # trim so the length is a multiple of stride
-        jnp, n = self._jax.numpy, rows * cols
-        stack = lambda i: np.asarray(jnp.stack([b[i] for b in buf], axis=1))   # one device->host copy each
-        dones = stack(3).astype(bool)                                          # (n_have, T_full)
+        buf = buf[len(buf) % stride:]                                          # trim to a multiple of stride
+        n = rows * cols
+        q = np.stack([b[0] for b in buf], axis=1)                              # (n_have, T_full, nq)
+        dones = np.stack([b[1] for b in buf], axis=1).astype(bool)             # (n_have, T_full)
         dones = dones.reshape(dones.shape[0], -1, stride).any(-1)              # a reset anywhere in a stride counts
-        q, qd, xpos = (stack(i)[:, stride - 1::stride] for i in range(3))     # keep the last frame of each stride
-        fps = round(1.0 / (float(self._env.dt) * stride))
+        q = q[:, stride - 1::stride]                                           # keep the last frame of each stride
+        fps = round(1.0 / (self.dt * stride))
         try:
             from part3_ppo.mujoco_rendering import render_trajectory
 
-            model = self._env.sys.mj_model
             T = q.shape[1]
             frames = np.full((T, rows * cell_h, cols * cell_w, 3), 255, np.uint8)
             for i in range(min(q.shape[0], n)):
                 r, c = divmod(i, cols)
-                cell = render_trajectory(model, q[i], qd[i], width=cell_w, height=cell_h)
+                cell = render_trajectory(self.mj_model, q[i], width=cell_w, height=cell_h)
                 for ti in np.nonzero(dones[i])[0]:  # tint the cell red for a few frames after each reset
                     cell[ti:ti + flash_frames] = (cell[ti:ti + flash_frames] // 2 + np.array([128, 64, 64], np.uint8))
                 frames[:, r * cell_h:(r + 1) * cell_h, c * cell_w:(c + 1) * cell_w] = cell
@@ -270,16 +449,16 @@ class BraxEnvs:
             if not self._warned_no_gl:
                 print(f"MP4 render unavailable ({type(e).__name__}: {e}); using the stick-figure grid instead")
                 self._warned_no_gl = True
-            return render_rollout_grid_html(xpos, self.draw, dones=dones, fps=fps, rows=rows, cols=cols,
+            return render_rollout_grid_html(self._xpos(q), self.draw, dones=dones, fps=fps, rows=rows, cols=cols,
                                             cell_w=cell_w, cell_h=cell_h)
 
     def draw(self, pos, canvas, ox, oy, w, h):
-        """Grid renderer: side-view (x-forward, z-up) stick figure from Brax body positions
-        (n_bodies, 3), centred on the root body so the figure stays in-cell as it moves. Shows
-        height/pose, so you can see the agent standing, walking or falling. NOTE: `pos` here is the
-        body-position array from `render_xpos()` (not the obs) — record_grid_video passes that for
-        mujoco. This is the no-OpenGL fallback; with a GL backend the live/recorded videos use the real
-        `mujoco.Renderer` instead (see `render_recent_grid_html` / `record_brax_video`)."""
+        """Grid renderer: side-view (x-forward, z-up) stick figure from body positions (n_bodies, 3),
+        centred on the root body so the figure stays in-cell as it moves. Shows height/pose, so you can
+        see the agent standing, walking or falling. NOTE: `pos` here is the body-position array from
+        `render_xpos()` (not the obs) — record_grid_video passes that for mujoco. This is the no-OpenGL
+        fallback; with a GL backend the live/recorded videos use the real `mujoco.Renderer` instead (see
+        `render_recent_grid_html` / `record_mujoco_video`)."""
         import cv2
         pos = np.asarray(pos)
         xc, z = pos[:, 0] - pos[0, 0], pos[:, 2]
@@ -293,7 +472,153 @@ class BraxEnvs:
             cv2.circle(canvas, p, 4, (200, 60, 60), -1, cv2.LINE_AA)
 
     def close(self):
+        try:
+            self.envs.close()
+        except Exception:
+            pass
+
+
+class WarpHumanoidEnvs(MujocoEnvs):
+    """`Humanoid-v4` simulated on the GPU by [MuJoCo Warp](https://github.com/google-deepmind/mujoco_warp)
+    (DeepMind and NVIDIA's GPU port of MuJoCo), with the same observations, rewards, termination and
+    reset noise as gymnasium's `Humanoid-v4`, and the same interface as `MujocoEnvs`. Every env is a
+    separate "world" in one batched simulation, so thousands of humanoids step in parallel and the
+    tensors never leave the GPU.
+
+    Why a GPU version for Humanoid only: the humanoid has 17 motors and 24 joint coordinates, and PPO
+    needs tens of millions of steps to make it walk. On the CPU that's tens of minutes; here it's a few.
+    One physics difference from gym: MuJoCo Warp has no PGS constraint solver (the one in gym's XML), so
+    we use Newton, MuJoCo's default solver."""
+
+    _CONTACTS_PER_WORLD, _CONSTRAINTS_PER_WORLD = 24, 128  # buffer sizes (a humanoid uses far fewer)
+
+    def __init__(self, env_id: str, num_envs: int, seed: int = 0, device: str | t.device = device):
+        import mujoco
+        import mujoco_warp as mjw
+        import warp as wp
+
+        if env_id != "Humanoid-v4":
+            raise ValueError(f"WarpHumanoidEnvs only implements Humanoid-v4, not {env_id!r} (use MujocoEnvs)")
+        wp.config.quiet = True
+        wp.init()
+        self._mjw, self._wp = mjw, wp
+        self.env_id, self.num_envs, self.device = env_id, num_envs, t.device(device)
+        xml = os.path.join(os.path.dirname(gym.__file__), "envs", "mujoco", "assets", "humanoid.xml")
+        self.mj_model = mujoco.MjModel.from_xml_path(xml)
+        self.mj_model.opt.solver = mujoco.mjtSolver.mjSOL_NEWTON
+        self.frame_skip = 5  # physics steps per env step, as in gym
+        self.dt = self.frame_skip * self.mj_model.opt.timestep
+        self._m = mjw.put_model(self.mj_model)
+        self._d = mjw.make_data(self.mj_model, nworld=num_envs, nconmax=self._CONTACTS_PER_WORLD,
+                                njmax=self._CONSTRAINTS_PER_WORLD)
+        # Torch views of the simulator's state (zero-copy: writing to them writes to the simulation)
+        T, d = wp.to_torch, self._d
+        self._qpos, self._qvel, self._ctrl, self._qacc_warmstart = T(d.qpos), T(d.qvel), T(d.ctrl), T(d.qacc_warmstart)
+        self._cinert, self._cvel, self._xipos = T(d.cinert), T(d.cvel), T(d.xipos)
+        self._qfrc_actuator, self._cfrc_ext = T(d.qfrc_actuator), T(d.cfrc_ext)
+        sim = self._qpos.device
+        as_t = lambda x: t.tensor(x, dtype=t.float32, device=sim)
+        self._body_mass, self._init_qpos = as_t(self.mj_model.body_mass), as_t(self.mj_model.qpos0)
+        self._ctrl_low, self._ctrl_high = as_t(self.mj_model.actuator_ctrlrange[:, 0]), as_t(self.mj_model.actuator_ctrlrange[:, 1])
+        self._gen = t.Generator(device=sim).manual_seed(seed)
+        self._elapsed = t.zeros(num_envs, dtype=t.long, device=sim)
+
+        self.action_dim = self.mj_model.nu
+        self.obs_dim = int(self._raw_obs().shape[-1])  # 376, as in gym
+        self.single_observation_space = gym.spaces.Box(-np.inf, np.inf, (self.obs_dim,), np.float32)
+        self.single_action_space = gym.spaces.Box(-1.0, 1.0, (self.action_dim,), np.float32)
+        self.obs_rms = _RunningMeanStd((self.obs_dim,))
+        self._last_qpos_t = None
+        self.video_envs, self.video_buffer_len = 4, 300
+        self._pose_buffer = deque(maxlen=self.video_buffer_len)
+        self._warned_no_gl = False
+
+        # Record the `frame_skip` physics steps of one env step as a CUDA graph: replaying it is much
+        # faster than launching the simulator's many small GPU kernels one by one, every step.
+        mjw.step(self._m, self._d)  # compiles the kernels (slow the first time, then cached on disk)
+        mjw.forward(self._m, self._d)
+        with wp.ScopedCapture() as capture:
+            for _ in range(self.frame_skip):
+                mjw.step(self._m, self._d)
+        self._step_graph = capture.graph
+        with wp.ScopedCapture() as capture:  # recomputes positions, inertias etc. after we reset some envs
+            mjw.forward(self._m, self._d)
+        self._forward_graph = capture.graph
+
+    @property
+    def _last_qpos(self):
+        return None if self._last_qpos_t is None else self._last_qpos_t.cpu().numpy().astype(np.float64)
+
+    def _raw_obs(self):
+        n = self.num_envs  # gym's Humanoid-v4 observation: qpos (minus x, y), qvel, and per-body quantities
+        return t.cat([self._qpos[:, 2:], self._qvel, self._cinert.reshape(n, -1), self._cvel.reshape(n, -1),
+                      self._qfrc_actuator, self._cfrc_ext.reshape(n, -1)], -1)
+
+    def _center_of_mass_xy(self):
+        return (self._body_mass[:, None] * self._xipos).sum(1)[:, :2] / self._body_mass.sum()
+
+    def _reset_worlds(self, mask):
+        """Reset the envs in `mask` to the initial pose plus uniform noise in [-0.01, 0.01], as gym does."""
+        noise = lambda x: (t.rand(x.shape, generator=self._gen, device=x.device) * 2 - 1) * 1e-2
+        m = mask[:, None]
+        self._qpos.copy_(t.where(m, self._init_qpos + noise(self._qpos), self._qpos))
+        self._qvel.copy_(t.where(m, noise(self._qvel), self._qvel))
+        self._qacc_warmstart.copy_(t.where(m, 0.0, self._qacc_warmstart))
+        self._elapsed.masked_fill_(mask, 0)
+        t.cuda.synchronize()
+        self._wp.capture_launch(self._forward_graph)  # recompute positions, inertias etc. for the new poses
+        self._wp.synchronize()
+
+    def _obs(self, raw_obs):
+        obs = raw_obs.to(self.device)
+        self.obs_rms.update(obs)
+        return self.obs_rms.normalize(obs)
+
+    def reset(self):
+        self._reset_worlds(t.ones(self.num_envs, dtype=t.bool, device=self._qpos.device))
+        self._last_qpos_t = self._qpos.clone()
+        return self._obs(self._raw_obs()), {}
+
+    def step(self, actions):
+        a = actions.detach().to(self._qpos.device, t.float32).clamp(-1.0, 1.0)
+        a = self._ctrl_low + (a + 1.0) / 2.0 * (self._ctrl_high - self._ctrl_low)  # [-1, 1] -> [-0.4, 0.4]
+        com_before = self._center_of_mass_xy()
+        self._ctrl.copy_(a)
+        t.cuda.synchronize()
+        self._wp.capture_launch(self._step_graph)
+        self._wp.synchronize()
+        # gym's Humanoid-v4 reward: forward speed of the centre of mass, +5 for staying up, - control cost
+        x_velocity = (self._center_of_mass_xy()[:, 0] - com_before[:, 0]) / self.dt
+        reward = 1.25 * x_velocity + 5.0 - 0.1 * a.pow(2).sum(-1)
+        z = self._qpos[:, 2]
+        terminated = ~((z > 1.0) & (z < 2.0)) | ~t.isfinite(self._qpos).all(-1)  # fell over (or blew up)
+        self._elapsed += 1
+        truncated = (self._elapsed >= 1000) & ~terminated
+        self._last_qpos_t = self._qpos.clone()  # the pose each env ended this step in
+        done = terminated | truncated
+        k = self.video_envs
+        self._pose_buffer.append((self._last_qpos_t[:k].cpu().numpy().astype(np.float64), done[:k].cpu().numpy()))
+        if done.any():
+            self._reset_worlds(done)
+        infos = track_episode_stats(self, reward, terminated, truncated)
+        to = lambda x: x.to(self.device)
+        return self._obs(self._raw_obs()), to(reward), to(terminated), to(truncated), infos
+
+    def close(self):
         pass
+
+
+def make_mujoco_envs(env_id: str, num_envs: int, seed: int = 0, device: str | t.device = device):
+    """The env our trainers build for `mode="mujoco"`: Humanoid on the GPU (MuJoCo Warp) when there's a CUDA
+    GPU and mujoco_warp is installed, everything else (and Humanoid without a GPU) on the CPU (EnvPool)."""
+    if env_id == "Humanoid-v4" and t.cuda.is_available():
+        try:
+            import mujoco_warp  # noqa: F401
+        except ImportError:
+            print("mujoco_warp isn't installed, so Humanoid runs on the CPU (EnvPool): expect it to be much slower")
+        else:
+            return WarpHumanoidEnvs(env_id, num_envs, seed=seed, device=device)
+    return MujocoEnvs(env_id, num_envs, seed=seed, device=device)
 
 
 # ---- Environment-agnostic 4x4 grid video ---------------------------------------------
@@ -311,7 +636,8 @@ def _grid_frames(obs, draw_cell, dones=None, rows=4, cols=4, cell_w=160, cell_h=
     if T > max_frames:
         idx = np.linspace(0, T - 1, max_frames).astype(int)
         obs = obs[:, idx]
-        dones = dones[:, idx] if dones is not None else None
+        dones = np.maximum.reduceat(dones, idx, axis=1) if dones is not None else None  # keep resets on dropped frames
+        flash_frames = max(1, round(flash_frames * max_frames / T))  # flash for the same number of env steps
         T = obs.shape[1]
 
     red = np.zeros((n_have, T), bool)
@@ -340,6 +666,13 @@ def frames_to_video_html(frames, fps=50, width=640):
     IPython HTML element (self-contained base64 data URI, so it survives notebook export)."""
     import base64, os, tempfile
     import imageio
+
+    # H.264 wants height and width divisible by 16: pad with black ourselves, otherwise imageio resizes
+    # (distorting the picture) and prints a warning per video.
+    frames = np.asarray(frames)
+    pad_h, pad_w = -frames.shape[1] % 16, -frames.shape[2] % 16
+    if pad_h or pad_w:
+        frames = np.pad(frames, ((0, 0), (0, pad_h), (0, pad_w), (0, 0)))
 
     path = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False).name
     imageio.mimsave(path, list(frames), fps=float(fps))
@@ -426,7 +759,7 @@ def log_grid_video(obs, draw_fn, dones=None, *, key="rollout_video", step=None, 
 
 def log_video_html(video, *, key="rollout_video", step=None, live=False, slot=None, caption=None):
     """The logging half of `log_grid_video`, for a video that's already rendered (an IPython HTML element,
-    e.g. from `BraxEnvs.render_recent_grid_html`): log it to wandb under `key` if a run is active, and
+    e.g. from `MujocoEnvs.render_recent_grid_html`): log it to wandb under `key` if a run is active, and
     display it inline if `live` - into `slot` (a `LiveVideo`) if given, else appended below the cell."""
     import wandb
 
@@ -444,18 +777,31 @@ def log_video_html(video, *, key="rollout_video", step=None, live=False, slot=No
     return video
 
 
-def record_grid_video(trainer, kind, steps=250, deterministic=True):
+def record_grid_video(trainer, kind, steps=250, deterministic=True, rows=4, cols=4, fps=50, progress=True):
     """Roll out a trained PPOTrainer's agent on its (vectorised) env and return a 4x4 grid video
     (HTML) of the first 16 environments, drawn with the env's own `draw()` method (which must be
     defined — see GPUEnv.draw). `kind` only drives the rollout specifics: continuous-control envs
-    (mujoco / swingup / pendulum) act with the deterministic mean; mujoco is drawn from Brax body
-    positions and pendulum has the applied torque appended for its torque indicator."""
+    (mujoco / swingup / pendulum) act with the deterministic mean; mujoco is drawn from MuJoCo body
+    positions and pendulum has the applied torque appended for its torque indicator. `rows`/`cols` set the
+    grid size and `fps` the playback speed (generic path only; JaxAtariEnvs draws its own 2x2 colour grid);
+    `progress=False` hides the progress bar."""
     env, agent = trainer.envs, trainer.agent
+    if kind == "atari" and hasattr(env, "render_recent_grid_html"):
+        # JaxAtariEnvs: play `steps` steps, then show what a person would have seen (full-colour 2x2 grid)
+        if steps > env.video_buffer_len:  # a longer video than the live ones: grow the (tiny, on-GPU) state buffer
+            env.set_video_buffer_len(steps)
+        obs, _ = env.reset()
+        for _ in tqdm(range(steps), desc="rendering atari video"):
+            with t.inference_mode():
+                logits = agent.actor(obs)
+                actions = logits.argmax(-1) if deterministic else Categorical(logits=logits).sample()
+            obs, *_ = env.step(actions)
+        return env.render_recent_grid_html()
     if not callable(getattr(env, "draw", None)):
         raise NotImplementedError(f"{type(env).__name__} has no draw() method, so it can't be grid-rendered")
     obs, _ = env.reset()
     frame_buf, done_buf = [], []
-    for _ in tqdm(range(steps), desc=f"rendering {kind} grid video"):
+    for _ in tqdm(range(steps), desc=f"rendering {kind} grid video", disable=not progress):
         with t.inference_mode():
             if kind in ("mujoco", "swingup", "pendulum"):
                 mu, _, dist = agent.actor.forward(obs)
@@ -465,7 +811,7 @@ def record_grid_video(trainer, kind, steps=250, deterministic=True):
                 actions = logits.argmax(-1) if deterministic else Categorical(logits=logits).sample()
         obs, _, terminated, truncated, _ = env.step(actions)
         if kind == "mujoco":
-            render_state = env.render_xpos()                                    # Brax body positions
+            render_state = env.render_xpos()                                    # MuJoCo body positions
         elif kind == "pendulum":
             render_state = t.cat([obs, actions.reshape(obs.shape[0], -1)], dim=-1)  # append applied torque
         else:
@@ -474,44 +820,39 @@ def record_grid_video(trainer, kind, steps=250, deterministic=True):
         done_buf.append((terminated | truncated)[:16].cpu())
     cell_w, cell_h = (84, 84) if kind == "atari" else (160, 120)
     return render_rollout_grid_html(t.stack(frame_buf, 1), env.draw, dones=t.stack(done_buf, 1),
-                                    cell_w=cell_w, cell_h=cell_h)
+                                    cell_w=cell_w, cell_h=cell_h, rows=rows, cols=cols, fps=fps,
+                                    max_frames=max(steps, 250))  # don't subsample longer rollouts
 
 
-def record_brax_video(env, actor=None, steps=300, env_idx=0, width=480, height=360):
-    """Render a single Brax (MuJoCo) rollout as a real MP4 video, through the official
-    `mujoco.Renderer` (via `part3_ppo/mujoco_rendering.py`, which handles headless GL-backend
-    selection) — same robot geometry, tracking camera and checkerboard floor as the classic gym
-    `env.render()` videos. This needs an OpenGL backend on the machine (see that module's
-    docstring for the one-line install); if none is available it
-    falls back to Brax's interactive three.js viewer (`brax.io.html`), which renders client-side
-    in the browser and needs no GL at all.
+def record_mujoco_video(env, actor=None, steps=300, env_idx=0, width=480, height=360):
+    """Render a single MuJoCo rollout as a real MP4 video, through the official `mujoco.Renderer`
+    (via `part3_ppo/mujoco_rendering.py`, which handles headless GL-backend selection) — same robot
+    geometry, tracking camera and checkerboard floor as the classic gym `env.render()` videos. This
+    needs an OpenGL backend on the machine (see that module's docstring for the one-line install); if
+    none is available it falls back to a 2D stick-figure animation of the same rollout.
 
-    `env` is a `BraxEnvs`; if `actor` is given (a trained continuous policy, `actor(obs) -> (mu, ...)`)
+    `env` is a `MujocoEnvs`; if `actor` is given (a trained continuous policy, `actor(obs) -> (mu, ...)`)
     its deterministic mean action is used, otherwise random actions. Reuse the trainer's own env so the
     observation normalisation matches the trained policy. Returns an IPython HTML element."""
-    import jax
-
     obs, _ = env.reset()
-    states = []
+    poses = []
     for _ in tqdm(range(steps), desc="rendering MuJoCo video"):
-        states.append(jax.tree_util.tree_map(lambda x: x[env_idx], env._state.pipeline_state))
+        poses.append(env._last_qpos[env_idx].copy())
         if actor is None:
-            actions = t.rand(env.num_envs, env.action_dim, device=device) * 2 - 1  # random in [-1, 1]
+            actions = t.rand(env.num_envs, env.action_dim, device=env.device) * 2 - 1  # random in [-1, 1]
         else:
             with t.inference_mode():
                 mu, _, _ = actor.forward(obs)
                 actions = mu
         obs, *_ = env.step(actions)
+    qpos = np.stack(poses)
 
     try:
         from part3_ppo.mujoco_rendering import render_trajectory
 
-        qpos = np.stack([np.asarray(s.q) for s in states])
-        qvel = np.stack([np.asarray(s.qd) for s in states])
-        frames = render_trajectory(env._env.sys.mj_model, qpos, qvel, width=width, height=height)
-        return frames_to_video_html(frames, fps=round(1.0 / float(env._env.dt)), width=width)
+        frames = render_trajectory(env.mj_model, qpos, width=width, height=height)
+        return frames_to_video_html(frames, fps=round(1.0 / env.dt), width=width)
     except Exception as e:
-        print(f"MP4 render unavailable ({type(e).__name__}: {e}); falling back to Brax's HTML viewer")
-        from brax.io import html
-
-        return HTML(html.render(env._env.sys, states))
+        print(f"MP4 render unavailable ({type(e).__name__}: {e}); falling back to a stick-figure animation")
+        return render_rollout_grid_html(env._xpos(qpos)[None], env.draw, fps=round(1.0 / env.dt), rows=1, cols=1,
+                                        cell_w=width, cell_h=height, max_frames=steps)

@@ -16,9 +16,10 @@ from .constants import (
     ALL_FILES_ABBR,
     ALL_FILTERS_AND_ABBREVS,
     CHAPTER_NUMBER_CHARACTERS,
+    NO_COPY,
     TYPES_TO_VALID_TAGS,
 )
-from .processors import _de_abbreviate_filters, _indent_lines, _process_source
+from .processors import _de_abbreviate_filters, _indent_lines, _mermaid_to_images, _process_source
 
 
 def _safe_fence(lines: list[str]) -> str:
@@ -43,6 +44,44 @@ def _safe_fence(lines: list[str]) -> str:
             if n > max_run:
                 max_run = n
     return "`" * max(3, max_run + 1)
+
+
+# Masters rate exercises as `Difficulty: N` / `Importance: N` (N in 0-5); output files show N-of-5 emoji bars
+RATING_EMOJI = {"Difficulty": "🔴", "Importance": "🔵"}
+RATING_RE = re.compile(r"^(>?\s*)(Difficulty|Importance):\s*(\d+)\s*$")
+# Expansion also covers rating blocks outside `### Exercise` cells (e.g. bonus sections), so require the `>` quote
+RATING_LINE_RE = re.compile(r"^(>\s*)(Difficulty|Importance):\s*([0-5])\s*$")
+
+
+def _expand_ratings(lines: list[str]) -> list[str]:
+    """Turn `Difficulty: 2` into `Difficulty: 🔴🔴⚪⚪⚪` (same for Importance)."""
+
+    def expand(m: re.Match) -> str:
+        n = int(m.group(3))
+        return f"{m.group(1)}{m.group(2)}: {RATING_EMOJI[m.group(2)] * n}{'⚪' * (5 - n)}"
+
+    return [RATING_LINE_RE.sub(expand, line) for line in lines]
+
+
+# An opening fence whose info string is `<lang> no-copy`, optionally inside a blockquote / indented, e.g. "```python no-copy"
+# or "> ```python no-copy". Groups: prefix (indent / "> "), fence (``` or ~~~, possibly longer), language.
+NO_COPY_FENCE_RE = re.compile(r"^(?P<prefix>[ \t>]*)(?P<fence>`{3,}|~{3,})(?P<lang>[\w+#.-]+)[ \t]+" + NO_COPY + r"[ \t]*$")
+
+
+def _no_copy_fence(fence: str, lang: str, website: bool) -> str:
+    """The opening fence for a reference-only block: Python-Markdown attribute-list syntax on the website (renders as
+    `<div class="no-copy codehilite">` with normal highlighting), a plain language fence in notebooks."""
+    return f"{fence}{{.{lang} .{NO_COPY}}}" if website else f"{fence}{lang}"
+
+
+def _rewrite_no_copy_fences(lines: list[str] | None, website: bool) -> list[str] | None:
+    """Rewrite each "```<lang> no-copy" opening fence in markdown lines for the given output (see `_no_copy_fence`)."""
+    if lines is None:
+        return None
+    return [
+        m["prefix"] + _no_copy_fence(m["fence"], m["lang"], website) if (m := NO_COPY_FENCE_RE.match(line)) else line
+        for line in lines
+    ]
 
 
 HTML_TAGS_TO_BALANCE = ("details", "summary")
@@ -157,9 +196,13 @@ class Cell:
             if "# Exercise" in self.content_str:
                 if not self.content_str.lstrip().startswith("### Exercise"):
                     raise ValueError("Exercise cells should always start with `### Exercise`")
-                if ("Difficulty: 🔴" not in self.content_str) or ("Importance: 🔵" not in self.content_str):
-                    raise ValueError("Exercise cells should always have `Difficulty: 🔴...` and `Importance: 🔵...`.")
-                ex_start = next(i for i, line in enumerate(self.source) if "Difficulty: 🔴" in line) - 1
+                ratings = {m.group(2): int(m.group(3)) for line in self.source if (m := RATING_RE.match(line))}
+                if set(ratings) != {"Difficulty", "Importance"} or any(n > 5 for n in ratings.values()):
+                    raise ValueError(
+                        "Exercise cells should have `Difficulty: N` and `Importance: N` lines, with N from 0 to 5 "
+                        "(e.g. `Difficulty: 2`, not `Difficulty: 🔴🔴⚪⚪⚪`)."
+                    )
+                ex_start = next(i for i, line in enumerate(self.source) if RATING_RE.match(line)) - 1
                 if "```" not in self.source[ex_start]:
                     raise ValueError("Exercise metadata `Difficulty: ...` should be wrapped in ```...```")
                 ex_end = next(i for i, line in enumerate(self.source[ex_start + 1 :], ex_start + 1) if "```" in line)
@@ -187,6 +230,11 @@ class Cell:
                         raise ValueError(
                             f"Mismatch for # {word} ... # END {word}: found {start_count} opening tags but {end_count} closing tags"
                         )
+
+            # A no-copy cell's website version is shown as "reference only"; an exercise cell's is the template students
+            # are meant to copy and fill in, so the two don't mix
+            if NO_COPY in self.tags and self.is_exercise_cell:
+                raise ValueError(f"Can't use 'TAGS: {NO_COPY}' on an exercise cell (students need to copy those in).")
 
             # Error check for `if MAIN:`
             if "main" in self.tags and "if MAIN:" in self.content_str:
@@ -395,7 +443,13 @@ class Cell:
         return {
             "colab-ex": files["colab-ex"],
             "colab-soln": files["colab-soln"],
-            "streamlit": ([(fence := _safe_fence(files["streamlit"])) + "python"] + files["streamlit"] + [fence + "\n\n"]) if files["streamlit"] else None,
+            "streamlit": (
+                [_no_copy_fence(fence := _safe_fence(files["streamlit"]), "python", website=NO_COPY in self.tags)]
+                + files["streamlit"]
+                + [fence + "\n\n"]
+            )
+            if files["streamlit"]
+            else None,
             "python": files["python"] + ["\n# %%\n"] if files["python"] else None,
         }
 
@@ -429,6 +483,11 @@ class Cell:
 
         # ! (1) Handle filtering
         files = self.process_inline_filters()
+
+        # ! (1.5) Rewrite "```<lang> no-copy" fences: an attribute-list fence for the website, a plain one for notebooks.
+        # Done before (2) so only the author's markdown is touched, never solution code spliced in below.
+        for name in ["colab-ex", "colab-soln", "streamlit"]:
+            files[name] = _rewrite_no_copy_fences(files[name], website=name == "streamlit")
 
         # ! (2) Handle solution cells
         # It's a solns cell if it's a markdown cell that should be in the exercises Colab, and an earlier dropdown soln exists
@@ -472,10 +531,11 @@ class Cell:
                 [f"<details><summary>{dropdown_title}</summary>", ""] + files["streamlit"] + ["", "</details>"]
             )
 
-        # ! (5) Handle triple quotes
+        # ! (5) Handle triple quotes (and expand exercise ratings into emoji bars)
         for type in ["streamlit", "colab-ex", "colab-soln"]:
             if files[type] is not None:
                 files[type] = [line.replace(r"\'\'\'", "'''") for line in files[type]]
+                files[type] = _expand_ratings(files[type])
 
         # ! (5.5) Ensure a blank line after </summary>, so markdown (e.g. $$...$$, `code`) inside
         # a <details> block is re-parsed by the markdown renderer instead of shown literally.
@@ -488,6 +548,11 @@ class Cell:
                     if line.rstrip().endswith("</summary>") and not is_last and files[type][i + 1].strip() != "":
                         new_lines.append("")
                 files[type] = new_lines
+
+        # ! (5.6) Notebooks don't render mermaid blocks, so they get an image of each diagram instead
+        for type in ["colab-ex", "colab-soln", "soln-dropdown"]:
+            if files[type] is not None:
+                files[type] = _mermaid_to_images(files[type])
 
         # ! (6) Get the actual objects
         for name in ["colab-ex", "colab-soln", "soln-dropdown"]:

@@ -1,6 +1,5 @@
 import copy
 import itertools
-import types
 from functools import partial
 
 import gymnasium as gym
@@ -112,8 +111,26 @@ def _check_num_params(net, net_soln, name: str, label: str):
 
 
 def _envs_with_spaces(obs_space: gym.spaces.Box, action_space: gym.spaces.Space):
-    """A stand-in for a batched env that only has the spaces `get_actor_and_critic` reads (no Atari / MuJoCo install)."""
-    return types.SimpleNamespace(single_observation_space=obs_space, single_action_space=action_space)
+    """A stand-in for a batched env that only has the spaces `get_actor_and_critic` reads (no Atari / MuJoCo install).
+    It's a `GPUEnv`, so it passes `get_actor_and_critic`'s `envs: BatchedEnvs` hint under runtime type checking."""
+    from gpu_env import GPUEnv
+
+    class _SpacesOnly(GPUEnv):
+        def reset(self):
+            raise NotImplementedError
+
+        def step(self, action):
+            raise NotImplementedError
+
+        def reward_function(self, action):
+            raise NotImplementedError
+
+        def terminated(self):
+            raise NotImplementedError
+
+    envs = object.__new__(_SpacesOnly)  # no GPUEnv.__init__: there's no simulator behind it
+    envs.single_observation_space, envs.single_action_space = obs_space, action_space
+    return envs
 
 
 def test_get_actor_and_critic(get_actor_and_critic, mode="classic-control"):
@@ -202,7 +219,7 @@ def test_get_actor_and_critic(get_actor_and_critic, mode="classic-control"):
     elif mode == "mujoco":
         import part3_ppo.solutions as solutions
 
-        # Hopper's spaces, as `BraxEnvs("Hopper-v4")` gives them: obs_dim=11, action_dim=3
+        # Hopper's spaces, as `MujocoEnvs("Hopper-v4")` gives them: obs_dim=11, action_dim=3
         envs = _envs_with_spaces(gym.spaces.Box(-np.inf, np.inf, (11,), np.float32), gym.spaces.Box(-1.0, 1.0, (3,), np.float32))
         actor, critic = get_actor_and_critic(envs, mode="mujoco")
         actor = actor.to(device)
