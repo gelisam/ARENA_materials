@@ -23,10 +23,9 @@ import plotly.express as px
 import requests
 import torch as t
 from datasets import load_dataset
-from dotenv import load_dotenv
 from huggingface_hub import hf_hub_download
 from IPython.display import HTML, IFrame, display
-from jaxtyping import Float, Int
+from jaxtyping import Float, Int, Real
 from openai import OpenAI
 from rich import print as rprint
 from rich.table import Table
@@ -37,6 +36,8 @@ from sae_lens import (
     HookedSAETransformer,
     LanguageModelSAERunnerConfig,
     LoggingConfig,
+    LanguageModelSAETrainingRunner,
+    upload_saes_to_huggingface,
 )
 from sae_lens.loading.pretrained_saes_directory import get_pretrained_saes_directory
 from sae_vis import SaeVisConfig, SaeVisData, SaeVisLayoutConfig
@@ -64,5 +65,3 @@ LOW_GPU_MEM = not t.cuda.is_available() or t.cuda.get_device_properties(0).total
 print(f"{LOW_GPU_MEM=}" + (": gemma-2b-it in bfloat16, smaller sae_vis batches" if LOW_GPU_MEM else ""))
 
 # %%
-
-
