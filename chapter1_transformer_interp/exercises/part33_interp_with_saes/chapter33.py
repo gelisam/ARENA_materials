@@ -133,3 +133,26 @@ print(
 
 d_in = gpt2_sae.cfg.d_in
 d_saw = gpt2_sae.cfg.d_sae
+
+# %%
+
+def display_dashboard(
+    sae_release="gpt2-small-res-jb",
+    sae_id="blocks.7.hook_resid_pre",
+    latent_idx=0,
+    width=800,
+    height=600,
+):
+    release = get_pretrained_saes_directory()[sae_release]
+    neuronpedia_id = release.neuronpedia_id[sae_id]
+
+    url = f"https://neuronpedia.org/{neuronpedia_id}/{latent_idx}?embed=true&embedexplanation=true&embedplots=true&embedtest=true&height=300"
+
+    print(url)
+    display(IFrame(url, width=width, height=height))
+
+
+latent_idx = random.randint(0, gpt2_sae.cfg.d_sae)
+display_dashboard(latent_idx=latent_idx)
+
+# %%
