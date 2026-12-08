@@ -116,5 +116,20 @@ gpt2: HookedSAETransformer = HookedSAETransformer.from_pretrained("gpt2-small", 
 gpt2_sae = SAE.from_pretrained(
     release="gpt2-small-res-jb",
     sae_id="blocks.7.hook_resid_pre",
-    device=str(device),
+    device=str(device)
 )
+
+# %%
+
+print(
+    tabulate(
+        list(gpt2_sae.cfg.__dict__.items()) + list(gpt2_sae.cfg.metadata.items()),
+        headers=["name", "value"],
+        tablefmt="simple_outline",
+    )
+)
+
+# %%
+
+d_in = gpt2_sae.cfg.d_in
+d_saw = gpt2_sae.cfg.d_sae
