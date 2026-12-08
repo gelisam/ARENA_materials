@@ -65,3 +65,56 @@ LOW_GPU_MEM = not t.cuda.is_available() or t.cuda.get_device_properties(0).total
 print(f"{LOW_GPU_MEM=}" + (": gemma-2b-it in bfloat16, smaller sae_vis batches" if LOW_GPU_MEM else ""))
 
 # %%
+
+metadata_rows = [
+    [data.model, data.release, data.repo_id, len(data.saes_map)] for data in get_pretrained_saes_directory().values()
+]
+
+# Print all SAE releases, sorted by base model
+print(
+    tabulate(
+        sorted(metadata_rows, key=lambda x: x[0]),
+        headers=["model", "release", "repo_id", "n_saes"],
+        tablefmt="simple_outline",
+    )
+)
+
+# %%
+
+def format_value(value):
+    return "{{{0!r}: {1!r}, ...}}".format(*next(iter(value.items()))) if isinstance(value, dict) and value else repr(value)
+
+
+release = get_pretrained_saes_directory()["gpt2-small-res-jb"]
+
+print(
+    tabulate(
+        [[k, format_value(v)] for k, v in release.__dict__.items()],
+        headers=["Field", "Value"],
+        tablefmt="simple_outline",
+    )
+)
+
+# %%
+
+data = [[id, path, release.neuronpedia_id[id]] for id, path in release.saes_map.items()]
+
+print(
+    tabulate(
+        data,
+        headers=["SAE id", "SAE path (HuggingFace)", "Neuronpedia ID"],
+        tablefmt="simple_outline",
+    )
+)
+
+# %%
+
+t.set_grad_enabled(False)
+
+gpt2: HookedSAETransformer = HookedSAETransformer.from_pretrained("gpt2-small", device=device)
+
+gpt2_sae = SAE.from_pretrained(
+    release="gpt2-small-res-jb",
+    sae_id="blocks.7.hook_resid_pre",
+    device=str(device),
+)
