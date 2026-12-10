@@ -190,3 +190,32 @@ SAE reconstruction:
 """)
 
 # %%
+
+_, cache = gpt2.run_with_cache_with_saes(prompt, saes=[gpt2_sae])
+
+for name, param in cache.items():
+    if "hook_sae" in name:
+        print(f"{name:<43}: {tuple(param.shape)}")
+
+# %%
+
+# Get top activations on final token
+_, cache = gpt2.run_with_cache_with_saes(
+    prompt,
+    saes=[gpt2_sae],
+    stop_at_layer=_get_hook_layer(gpt2_sae) + 1,
+)
+sae_acts_post = cache[f"{gpt2_sae.cfg.metadata.hook_name}.hook_sae_acts_post"][0, -1, :]
+
+# Plot line chart of latent activations
+px.line(
+    sae_acts_post.cpu().numpy(),
+    title=f"Latent activations at the final token position ({sae_acts_post.nonzero().numel()} alive)",
+    labels={"index": "Latent", "value": "Activation"},
+    width=1000,
+).update_layout(showlegend=False).show()
+
+# Print the top 5 latents, and inspect their dashboards
+for act, ind in zip(*sae_acts_post.topk(3)):
+    print(f"Latent {ind} had activation {act:.2f}")
+    display_dashboard(latent_idx=ind)
