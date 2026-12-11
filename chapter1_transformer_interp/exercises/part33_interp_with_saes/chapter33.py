@@ -6,6 +6,7 @@ exercises_dir, section_dir = arena_lib.setup("1.3.3")
 
 # %%
 
+import matplotlib.pyplot as plt
 import gc
 import itertools
 import os
@@ -238,3 +239,31 @@ assert f"{gpt2_sae.cfg.metadata.hook_name}.hook_sae_acts_post" in cache_without_
 t.testing.assert_close(logits_no_saes, logits_without_sae_recon)
 logit_diff_from_sae = (logits_no_saes - logits_with_sae_recon).abs().mean()
 print(f"Average logit diff from using SAE reconstruction: {logit_diff_from_sae:.4f}")
+
+# %%
+
+
+tokens = gpt2.to_tokens([prompt])  # b seq
+
+# logits_without_sae_recon :: b seq d_vocab
+# logits_with_sae_recon :: b seq d_vocab
+
+def get_log_probs(
+    logits: Float[Tensor, "batch posn d_vocab"], tokens: Int[Tensor, "batch posn"]
+) -> Float[Tensor, "batch posn-1"]:
+    log_probs = logits.log_softmax(dim=-1)
+    # Get logprobs for the first seq_len-1 predictions (so we can compare them with the actual next tokens)
+    log_probs_for_tokens = log_probs[:, :-1].gather(dim=-1, index=tokens[:, 1:].unsqueeze(-1)).squeeze(-1)
+
+    print(f"Avg cross entropy loss: {-log_probs_for_tokens.mean():.4f}")
+    print(f"Avg cross entropy loss for uniform distribution: {t.log(t.tensor(gpt2.cfg.d_vocab)).item():.4f}")
+    print(f"Avg probability assigned to correct token: {log_probs_for_tokens.exp().mean():.4f}")
+    return log_probs_for_tokens
+
+
+plt.imshow(
+  t.cat([
+    get_log_probs(logits_without_sae_recon, tokens),
+    get_log_probs(logits_with_sae_recon, tokens)
+  ])
+)
