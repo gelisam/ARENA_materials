@@ -267,3 +267,25 @@ plt.imshow(
     get_log_probs(logits_with_sae_recon, tokens)
   ])
 )
+
+# %%
+
+gpt2_act_store = ActivationsStore.from_sae(
+    model=gpt2,
+    sae=gpt2_sae,
+    dataset="NeelNanda/pile-10k",
+    streaming=True,
+    store_batch_size_prompts=16,
+    n_batches_in_buffer=32,
+    device=str(device),
+)
+
+# Example of how you can use this:
+tokens = gpt2_act_store.get_batch_tokens()
+assert tokens.shape == (gpt2_act_store.store_batch_size_prompts, gpt2_act_store.context_size)
+
+# %%
+
+# tokens :: batch seq
+for s in gpt2.to_string(tokens):
+    print(s)
