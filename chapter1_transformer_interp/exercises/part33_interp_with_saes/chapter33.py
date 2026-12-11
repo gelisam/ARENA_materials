@@ -275,7 +275,7 @@ gpt2_act_store = ActivationsStore.from_sae(
     sae=gpt2_sae,
     dataset="NeelNanda/pile-10k",
     streaming=True,
-    store_batch_size_prompts=16,
+    store_batch_size_prompts=160,
     n_batches_in_buffer=32,
     device=str(device),
 )
@@ -286,6 +286,64 @@ assert tokens.shape == (gpt2_act_store.store_batch_size_prompts, gpt2_act_store.
 
 # %%
 
-# tokens :: batch seq
-for s in gpt2.to_string(tokens):
-    print(s)
+print(tokens.shape)
+
+# %%
+
+## tokens :: batch seq
+#for s in gpt2.to_string(tokens):
+#    print(s)
+
+# %%
+
+model = gpt2
+sae = gpt2_sae
+act_store = gpt2_act_store
+latent_idx = 9
+total_batches = 200
+
+batch_size = 16
+
+batch, seq = tokens.shape
+
+num = 0.0
+denom = 0.0
+all_positive_acts = []
+for i in range(0, seq, batch_size):
+    # tokens :: b seq
+    _, cache = gpt2.run_with_cache_with_saes(tokens[i:i+batch_size], saes=[gpt2_sae], stop_at_layer=_get_hook_layer(sae)+1)
+
+    sae_acts_post = cache[f"{gpt2_sae.cfg.metadata.hook_name}.hook_sae_acts_post"]  # b seq d_sae
+
+    x = sae_acts_post[:,:,latent_idx]  # b seq
+    flat_acts = einops.rearrange(x, 'b seq -> (b seq)')
+    positive_acts = flat_acts[flat_acts > 0.0]
+    num += positive_acts.shape[0]
+    denom += flat_acts.shape[0]
+    all_positive_acts.append(positive_acts)
+
+# %%
+print(flat_all_positive_acts)
+# %%
+
+flat_all_positive_acts = t.cat(all_positive_acts)
+
+px.histogram(flat_all_positive_acts).show()
+
+# %%
+
+def show_activation_histogram(
+    model: HookedSAETransformer,
+    sae: SAE,
+    act_store: ActivationsStore,
+    latent_idx: int,
+    total_batches: int = 200,
+):
+    """
+    Displays the activation histogram for a particular latent, computed across `total_batches`
+    batches from `act_store`.
+    """
+    raise NotImplementedError()
+
+
+show_activation_histogram(gpt2, gpt2_sae, gpt2_act_store, latent_idx=9)
