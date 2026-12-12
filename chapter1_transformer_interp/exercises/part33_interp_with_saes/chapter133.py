@@ -263,8 +263,8 @@ def get_log_probs(
 
 plt.imshow(
   t.cat([
-    get_log_probs(logits_without_sae_recon, tokens),
-    get_log_probs(logits_with_sae_recon, tokens)
+    get_log_probs(logits_without_sae_recon, tokens).cpu(),
+    get_log_probs(logits_with_sae_recon, tokens).cpu()
   ])
 )
 
@@ -320,7 +320,7 @@ def show_activation_histogram(
         positive_acts = flat_acts[flat_acts > 0.0]
         num += positive_acts.shape[0]
         denom += flat_acts.shape[0]
-        all_positive_acts.append(positive_acts)
+        all_positive_acts.append(positive_acts.cpu())
     return (num / denom, t.cat(all_positive_acts))
 
 
@@ -334,3 +334,5 @@ px.histogram(
     title=f"ACTIVATIONS DENSITY {f:.3%}",
     labels={"value": "Activation"},
 ).show()
+
+# %%
