@@ -97,3 +97,35 @@ gpt2_act_store = ActivationsStore.from_sae(
 )
 
 # %%
+
+def show_top_logits(
+    model: HookedSAETransformer,
+    sae: SAE,
+    latent_idx: int,
+    k: int = 10,
+) -> list[str]:
+    """
+    Displays the top & bottom logits for a particular latent.
+    """
+    decoder = sae.W_dec  # d_sae d_model
+    unembed = model.W_U  # d_model d_vocab
+
+    logits = einops.einsum(
+        decoder[latent_idx],
+        unembed,
+        'd_model, d_model d_vocab -> d_vocab'
+    )
+
+    most_positive_tokens = t.topk(logits, k, largest=True).indices  # k
+    most_positive_str_tokens = gpt2.to_str_tokens(most_positive_tokens)
+
+    most_negative_tokens = t.topk(logits, k, largest=False).indices  # k
+    most_negative_str_tokens = gpt2.to_str_tokens(most_negative_tokens)
+
+    result = most_positive_str_tokens + ['...'] + most_negative_str_tokens
+    print(result)
+    return result
+
+
+print(show_top_logits(gpt2, gpt2_sae, latent_idx=9))
+tests.test_show_top_logits(show_top_logits, gpt2, gpt2_sae)
