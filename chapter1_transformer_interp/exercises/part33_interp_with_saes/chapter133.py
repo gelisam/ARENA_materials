@@ -336,3 +336,51 @@ px.histogram(
 ).show()
 
 # %%
+
+def get_k_largest_indices(
+    x: Float[Tensor, "batch seq"],
+    k: int,
+    buffer: int = 0,
+    no_overlap: bool = True,
+) -> Int[Tensor, "k 2"]:
+    """
+    Returns the tensor of (batch, seqpos) indices for each of the top k elements in the tensor x.
+
+    Args:
+        buffer:     We won't choose any elements within `buffer` from the start or end of their seq
+                    (this helps if we want more context around the chosen tokens).
+        no_overlap: If True, this ensures that no 2 top-activating tokens are in the same seq and
+                    within `buffer` of each other.
+    """
+    assert buffer * 2 < x.size(1), "Buffer is too large for the sequence length"
+    assert not no_overlap or k <= x.size(0), "Not enough sequences to have a different token in each sequence"
+
+    if buffer > 0:
+        x = x[:, buffer:-buffer]
+
+    indices = x.flatten().argsort(-1, descending=True)
+    rows = indices // x.size(1)
+    cols = indices % x.size(1) + buffer
+
+    if no_overlap:
+        unique_indices = t.empty((0, 2), device=x.device).long()
+        while len(unique_indices) < k:
+            unique_indices = t.cat((unique_indices, t.tensor([[rows[0], cols[0]]], device=x.device)))
+            is_overlapping_mask = (rows == rows[0]) & ((cols - cols[0]).abs() <= buffer)
+            rows = rows[~is_overlapping_mask]
+            cols = cols[~is_overlapping_mask]
+        return unique_indices
+
+    return t.stack((rows, cols), dim=1)[:k]
+
+
+x = t.arange(40, device=device, dtype=t.float32).reshape((2, 20))
+x[0, 10] += 150  # highest value
+x[0, 11] += 100  # 2nd highest value, but won't be chosen because of overlap
+x[1, 10] += 50  # 3rd highest, will be chosen
+top_indices = get_k_largest_indices(x, k=2, buffer=3)
+assert top_indices.tolist() == [[0, 10], [1, 10]]
+
+
+data = fetch_max_activating_examples(gpt2, gpt2_sae, gpt2_act_store, latent_idx=16873, total_batches=200)
+display_top_seqs(data)
